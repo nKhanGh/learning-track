@@ -1,0 +1,28 @@
+server.port: 8083
+spring:
+  application.name: completion-router
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:127.0.0.1:19092}
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      properties:
+        "[enable.idempotence]": true
+        "[max.in.flight.requests.per.connection]": 5
+        "[delivery.timeout.ms]": 120000
+      transaction-id-prefix: router-${INSTANCE_ID:${random.uuid}}-
+    listener:
+      ack-mode: record
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      max-poll-records: 10
+      isolation-level: read_committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      properties:
+        "[group.protocol]": consumer
+app.registry: ${REGISTRY_URL:http://127.0.0.1:18081}
+management.endpoints.web.exposure.include: health,metrics
+logging.level.org.apache.kafka: WARN
