@@ -31,6 +31,8 @@ public final class EventCodec implements AutoCloseable {
         Map.of(
             "schema.registry.url",
             url,
+            "value.subject.name.strategy",
+            "io.confluent.kafka.serializers.subject.TopicNameStrategy",
             "auto.register.schemas",
             register,
             "specific.avro.reader",

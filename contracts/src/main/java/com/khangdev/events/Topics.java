@@ -8,7 +8,6 @@ public final class Topics {
   public static final String BADGE_DLT = COMPLETED + "-dlt";
   public static final String VIEW_RECOVERY = "lab.redrive.view.v1";
   public static final String ROUTER_RECOVERY = "lab.redrive.router.v1";
-  public static final String BADGE_RECOVERY = "lab.redrive.badge.v1";
 
   private Topics() {}
 }
