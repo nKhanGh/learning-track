@@ -16,6 +16,7 @@
     <module>enrollment-service</module>
     <module>progress-service</module>
     <module>completion-router</module>
+    <module>badge-service</module>
   </modules>
   <properties>
     <java.version>21</java.version>
