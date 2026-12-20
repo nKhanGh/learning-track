@@ -21,7 +21,7 @@ x-settings: &settings
   KAFKA_DEFAULT_REPLICATION_FACTOR: 3
   KAFKA_MIN_INSYNC_REPLICAS: 2
   KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-  KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+  KAFKA_LOG_DIRS: /var/lib/kafka/data
   KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
   KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: 15000
   KAFKA_LOG_CLEANER_BACKOFF_MS: 5000
@@ -41,7 +41,7 @@ services:
   kafka1:
     <<: *broker
     ports: ["127.0.0.1:19092:9092"]
-    volumes: ["broker1:/tmp/kraft-combined-logs"]
+    volumes: ["kafka-data1:/var/lib/kafka/data"]
     environment:
       <<: *settings
       KAFKA_NODE_ID: 1
@@ -49,7 +49,7 @@ services:
   kafka2:
     <<: *broker
     ports: ["127.0.0.1:19093:9092"]
-    volumes: ["broker2:/tmp/kraft-combined-logs"]
+    volumes: ["kafka-data2:/var/lib/kafka/data"]
     environment:
       <<: *settings
       KAFKA_NODE_ID: 2
@@ -57,7 +57,7 @@ services:
   kafka3:
     <<: *broker
     ports: ["127.0.0.1:19094:9092"]
-    volumes: ["broker3:/tmp/kraft-combined-logs"]
+    volumes: ["kafka-data3:/var/lib/kafka/data"]
     environment:
       <<: *settings
       KAFKA_NODE_ID: 3
@@ -79,6 +79,6 @@ services:
       retries: 24
 volumes:
   db-data:
-  broker1:
-  broker2:
-  broker3:
+  kafka-data1:
+  kafka-data2:
+  kafka-data3:
