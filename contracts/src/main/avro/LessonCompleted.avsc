@@ -1,0 +1,43 @@
+{
+  "type": "record",
+  "namespace": "com.khangdev.events",
+  "name": "LessonCompleted",
+  "fields": [
+    {
+      "name": "eventId",
+      "type": "string"
+    },
+    {
+      "name": "eventType",
+      "type": "string"
+    },
+    {
+      "name": "occurredAt",
+      "type": "string"
+    },
+    {
+      "name": "enrollmentId",
+      "type": "string"
+    },
+    {
+      "name": "courseId",
+      "type": "string"
+    },
+    {
+      "name": "lessonId",
+      "type": "string"
+    },
+    {
+      "name": "version",
+      "type": "long"
+    },
+    {
+      "name": "completedCount",
+      "type": "int"
+    },
+    {
+      "name": "totalLessons",
+      "type": "int"
+    }
+  ]
+}
