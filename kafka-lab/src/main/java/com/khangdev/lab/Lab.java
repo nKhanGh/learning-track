@@ -19,7 +19,17 @@ public class Lab {
     try (var admin = Admin.create(Map.of("bootstrap.servers", SERVERS))) {
       switch (args[0]) {
         case "bootstrap" -> bootstrap(admin, args.length > 1 && args[1].equals("ha") ? 3 : 1);
-        default -> throw new IllegalArgumentException("Expected bootstrap");
+        case "inspect" ->
+            Records.inspect(args[1], args.length > 2 ? args[2] : "read_committed", false);
+        case "replay" -> Records.inspect(PROGRESS, "read_committed", true);
+        case "delivery" -> Records.delivery(args[1]);
+        case "logs" -> Records.logs();
+        case "watermark" -> Records.watermark();
+        case "probe" -> Records.probe();
+        case "redrive" -> Records.redrive(args);
+        default ->
+            throw new IllegalArgumentException(
+                "Expected bootstrap, inspect, replay, delivery, logs, watermark, probe or redrive");
       }
     }
   }
@@ -41,7 +51,6 @@ public class Lab {
             COMPLETED + "-retry-4000",
             VIEW_RECOVERY,
             ROUTER_RECOVERY,
-            BADGE_RECOVERY,
             "lab.delivery.v1",
             "lab.retention.v1",
             "lab.progress.latest.v1",

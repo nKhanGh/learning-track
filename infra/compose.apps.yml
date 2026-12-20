@@ -1,0 +1,47 @@
+x-env: &common
+  KAFKA_SERVERS: ${INTERNAL_KAFKA_SERVERS:-kafka1:29092}
+  REGISTRY_URL: http://registry:8081
+  DB_HOST: postgres
+  DB_PORT: 5432
+  JAVA_TOOL_OPTIONS: -Xmx256m
+x-app: &app
+  depends_on:
+    postgres: {condition: service_healthy}
+    registry: {condition: service_healthy}
+  environment: *common
+  healthcheck:
+    test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$${SERVER_PORT}/actuator/health | grep -q UP"]
+    interval: 6s
+    timeout: 5s
+    retries: 20
+services:
+  enrollment-service:
+    <<: *app
+    build: ../enrollment-service
+    ports: ["127.0.0.1:8081:8081"]
+    environment:
+      <<: *common
+      SERVER_PORT: 8081
+  progress-service:
+    <<: *app
+    build: ../progress-service
+    ports: ["127.0.0.1:8082:8082"]
+    environment:
+      <<: *common
+      SERVER_PORT: 8082
+  completion-router:
+    <<: *app
+    build: ../completion-router
+    ports: ["127.0.0.1:8083:8083"]
+    environment:
+      <<: *common
+      SERVER_PORT: 8083
+      LAB_ABORT_ONCE: ${LAB_ABORT_ONCE:-false}
+  badge-service:
+    <<: *app
+    build: ../badge-service
+    ports: ["127.0.0.1:8084:8084"]
+    environment:
+      <<: *common
+      SERVER_PORT: 8084
+      LAB_BADGE_FAILURES: ${LAB_BADGE_FAILURES:-0}
