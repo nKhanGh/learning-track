@@ -1,0 +1,9 @@
+target/
+*.log
+.idea/
+.vscode/
+*.iml
+.env
+.lab/
+*.pid
+*.tmp

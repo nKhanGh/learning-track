@@ -1,0 +1,12 @@
+syntax = "proto3";
+package com.khangdev.events;
+option java_outer_classname = "CourseEvents";
+
+message CourseCompleted {
+  string event_id = 1;
+  string source_event_id = 2;
+  string enrollment_id = 3;
+  string course_id = 4;
+  string completed_at = 5;
+  int64 version = 6;
+}
