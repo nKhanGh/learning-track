@@ -1,0 +1,33 @@
+name: Verify LearnTrack
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE_FILE: infra/compose.local.yml:infra/compose.apps.yml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: ./mvnw -B -ntp clean verify
+      - run: |
+          docker compose up -d --wait postgres kafka1 registry
+          java -jar kafka-lab/target/kafka-lab-1.0.0-SNAPSHOT.jar bootstrap local
+          docker compose up -d --build --wait
+        env:
+          LAB_ABORT_ONCE: 'true'
+          LAB_BADGE_FAILURES: '2'
+      - shell: pwsh
+        run: |
+          ./scripts/check-schema.ps1
+          ./scripts/demo.ps1
+      - if: failure()
+        run: docker compose logs --tail 100
+      - if: always()
+        run: docker compose down

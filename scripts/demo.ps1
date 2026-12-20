@@ -1,6 +1,6 @@
 param(
     [ValidateSet("Mvp","Full")][string]$Mode="Full",
-    [ValidateRange(1,102)][int]$Enrollment=1,
+    [ValidateRange(1,999999)][int]$Enrollment=1,
     [int]$TimeoutSeconds=60
 )
 $ErrorActionPreference="Stop"
