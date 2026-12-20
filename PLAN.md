@@ -1,5 +1,7 @@
 # Kế hoạch xây dựng LearnTrack với Spring Boot Microservices và Kafka
 
+> **Cập nhật sau triển khai** — Xem [README](README.md) để chạy đúng phiên bản hiện có và [hướng dẫn Kafka](docs/KAFKA.md) để đối chiếu từng mục. Kế hoạch dưới đây giữ các mục tiêu thiết kế ban đầu. Bản triển khai dùng Spring JDBC để thể hiện rõ SQL, một thư viện contracts sinh class chung, replay vào bộ nhớ, redrive badge về topic completed và script Compose cho kiểm thử Kafka/Registry. PostgreSQL được kiểm thử riêng bằng Testcontainers. Chưa có chuyển đổi dữ liệu outbox qua nhiều thế hệ schema hay cơ chế tự bầu relay dự phòng.
+
 **Mục tiêu** — Xây backend theo dõi tiến độ học và cấp huy hiệu bằng bốn microservice Spring Boot. Mỗi service có thể build, khởi động, dừng và triển khai riêng. Kafka là kênh trao đổi dữ liệu nghiệp vụ duy nhất giữa các service.
 
 **MVP (M0–M2)** chạy `enrollment-service` và `progress-service` cùng PostgreSQL, một broker KRaft và Schema Registry. M3 thực hành scale consumer. M4 thêm `completion-router` và `badge-service`. Chỉ cần cụm ba nút khi thử chịu lỗi ở M5.
@@ -16,7 +18,7 @@ Giới hạn phạm vi ở backend chạy local với dữ liệu mẫu. Gọi t
 | Consumer Management · 13 mục | M2–M3 | Khi restart, consumer sẽ đọc lại từ đâu và consumer nào nhận partition? |
 | Replication · 11 mục | M5 | Mất một broker thì khi nào vẫn ghi được, khi nào phải từ chối ghi? |
 | Reliability · 15 mục | M1–M4 | Nếu tiến trình chết ngay sau ACK hoặc DB commit, điều gì có thể bị lặp? |
-| Message Management · 12 mục | M0, M4, M6 | Sau khi nâng schema hoặc dọn log, có thể đọc và dựng lại dữ liệu nào? |
+| Message Management · 13 mục | M0, M4, M6 | Sau khi nâng schema hoặc dọn log, có thể đọc và dựng lại dữ liệu nào? |
 
 ## 1. Kịch bản và hợp đồng API
 
