@@ -4,6 +4,17 @@ Hãy gửi một bài học hai lần rồi kiểm tra vì sao tiến độ ch�
 
 **[Đọc hướng dẫn chi tiết về 65 khái niệm Kafka](docs/KAFKA.md)** · [Bài thực hành và kết quả](docs/LABS.md) · [Kế hoạch ban đầu](PLAN.md)
 
+## Kiểm thử
+
+[Hướng dẫn kiểm thử](docs/TESTING.md) giải thích từng tầng, cách chạy riêng và cách đọc báo cáo. Bộ black-box khởi tạo môi trường tạm, không cần chạy stack local trước.
+
+```powershell
+.\mvnw.cmd test "-DexcludedGroups=component"  # Nhanh, không cần Docker
+.\mvnw.cmd clean verify                       # Gồm Testcontainers và ngưỡng JaCoCo
+.\scripts\coverage.ps1
+.\scripts\blackbox.ps1 -SkipBuild             # Dùng các JAR vừa tạo
+```
+
 ## Khởi động với PowerShell
 
 Cần JDK 21, PowerShell 7 và Docker Desktop chạy Linux containers. Lần đầu Maven Wrapper tải Maven 3.9.9, dependency từ Maven Central, Confluent và các image từ Docker Hub. Chạy tại thư mục chứa README. Testcontainers cần Docker ngay cả khi chỉ chạy `verify`.
@@ -76,4 +87,4 @@ docker compose @dc logs --tail 30 enrollment-service progress-service
 - Để kiểm tra riêng một service, chạy `.\mvnw.cmd -pl progress-service -am verify` rồi `docker compose @dc up -d --build --no-deps --wait progress-service`. Nếu thay đổi contracts, build lại các module sử dụng schema.
 - Dừng và giữ dữ liệu bằng `docker compose @dc down`. Volume giữ cả dữ liệu và group offset. Thay đổi init.sql chỉ tác động khi tạo volume mới. Flyway quản lý thay đổi bảng sau đó.
 - Đây là môi trường học cục bộ, dùng mật khẩu mẫu, Kafka PLAINTEXT và API không xác thực. Chỉ mở cổng host trên loopback. Giữ đúng một instance có `APP_OUTBOX_ENABLED=true` trên toàn bộ enrollment-service. Không chạy đồng thời cấu hình local và HA trên cùng các cổng.
-- Nếu Maven gặp lỗi do định dạng, chạy `.\mvnw.cmd spotless:apply` rồi `.\mvnw.cmd verify`. [CI](.github/workflows/verify.yml) còn chạy demo với một lần abort và hai lần retry.
+- Nếu Maven gặp lỗi do định dạng, chạy `.\mvnw.cmd spotless:apply` rồi `.\mvnw.cmd verify`. Module kiểm thử HTTP độc lập dùng `.\mvnw.cmd -f blackbox-tests/pom.xml spotless:apply`. [CI](.github/workflows/verify.yml) kiểm tra luồng hoàn thành khi router abort một lần và badge gặp hai lỗi tạm thời.
