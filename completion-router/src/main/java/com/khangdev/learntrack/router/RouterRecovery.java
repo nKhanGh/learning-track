@@ -9,16 +9,17 @@ import org.springframework.util.backoff.ExponentialBackOff;
 
 @Configuration
 class RouterRecovery {
+  // Spring Boot resolves AfterRollbackProcessor<Object, Object> by its generic signature.
   @Bean
-  DefaultAfterRollbackProcessor<String, byte[]> routerAfterRollback(
-      KafkaTemplate<String, byte[]> kafka) {
+  DefaultAfterRollbackProcessor<Object, Object> routerAfterRollback(
+      KafkaTemplate<Object, Object> kafka) {
     var dlt =
         new DeadLetterPublishingRecoverer(
             kafka, (input, failure) -> new TopicPartition(Topics.ROUTER_DLT, input.partition()));
     dlt.setFailIfSendResultIsError(true);
     var delays = new ExponentialBackOff(1000, 2);
     delays.setMaxAttempts(3);
-    var processor = new DefaultAfterRollbackProcessor<String, byte[]>(dlt, delays, kafka, true);
+    var processor = new DefaultAfterRollbackProcessor<Object, Object>(dlt, delays, kafka, true);
     processor.addNotRetryableExceptions(IllegalArgumentException.class);
     return processor;
   }
