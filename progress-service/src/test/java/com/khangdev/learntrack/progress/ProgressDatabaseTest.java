@@ -1,6 +1,8 @@
 package com.khangdev.learntrack.progress;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.khangdev.events.*;
 import java.util.UUID;
@@ -10,10 +12,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+@org.junit.jupiter.api.Tag("component")
 @Testcontainers
 @SpringBootTest(
     properties = {
@@ -32,6 +36,37 @@ class ProgressDatabaseTest {
   }
 
   @Autowired ProgressProjector projector;
+
+  @Test
+  void databaseFailureRollsBackInboxSoTheSameEventCanBeRetried(
+      @Autowired ProgressController controller) throws Exception {
+    var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+    String path = "/api/v1/enrollments/{id}/progress";
+    UUID id = UUID.randomUUID();
+    var event =
+        new LessonCompleted(
+            UUID.randomUUID().toString(),
+            "LessonCompleted",
+            "2026-01-01T00:00:00Z",
+            id.toString(),
+            "c",
+            "l",
+            1L,
+            4,
+            3);
+    // Enter below the codec to trigger the real database CHECK constraint.
+    assertThatThrownBy(() -> projector.apply(event))
+        .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    mvc.perform(get(path, id))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value("PROGRESS_NOT_FOUND"));
+    event.setCompletedCount(1);
+    assertThat(projector.apply(event)).isEqualTo("applied");
+    mvc.perform(get(path, id))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
+        .andExpect(jsonPath("$.appliedVersion").value(1));
+  }
 
   @Test
   void duplicateAndLateSnapshotsCannotRegressView() {
