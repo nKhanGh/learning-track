@@ -15,6 +15,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+@org.junit.jupiter.api.Tag("component")
 @Testcontainers
 @SpringBootTest(properties = {"app.outbox.enabled=false", "spring.main.web-application-type=none"})
 class CompletionDatabaseTest {
