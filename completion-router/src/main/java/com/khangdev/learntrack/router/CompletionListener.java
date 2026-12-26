@@ -2,16 +2,16 @@ package com.khangdev.learntrack.router;
 
 import com.khangdev.events.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.slf4j.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
 @Component
+@Slf4j
 class CompletionListener {
-  private static final Logger log = LoggerFactory.getLogger(CompletionListener.class);
   private final EventCodec codec;
   private final KafkaTemplate<String, byte[]> kafka;
   private final AtomicBoolean abortOnce;
