@@ -19,7 +19,14 @@ class ArchitectureTest {
         .should()
         .dependOnClassesThat()
         .resideInAnyPackage(
-            "org.springframework.jdbc..", "org.springframework.kafka..", "org.apache.kafka..")
+            "org.springframework.jdbc..",
+            "org.springframework.data..",
+            "jakarta.persistence..",
+            "org.springframework.kafka..",
+            "org.apache.kafka..")
+        .orShould()
+        .dependOnClassesThat()
+        .haveSimpleNameEndingWith("Repository")
         .check(types);
   }
 }
