@@ -84,6 +84,13 @@ PUT :8081 → enrollment-service → enrollment_db (completion + enrollment + ou
 | `e-commerce/backend/inventory-service` · [CatalogVariantEventListener](../e-commerce/backend/inventory-service/src/main/java/vn/commerce/inventory/messaging/CatalogVariantEventListener.java) và [CatalogVariantProjectionService](../e-commerce/backend/inventory-service/src/main/java/vn/commerce/inventory/messaging/CatalogVariantProjectionService.java) | Dự án này dùng RabbitMQ. Áp dụng cách tách listener mỏng, kiểm tra hợp đồng, inbox và version. Dùng ràng buộc unique trong DB để xử lý cả hai consumer chạy đồng thời. |
 | [ArchitectureTest](../e-commerce/backend/inventory-service/src/test/java/vn/commerce/inventory/ArchitectureTest.java) | Dùng ArchUnit chặn controller gọi repository, chiều phụ thuộc ngược và vòng phụ thuộc giữa các package. |
 
+### Dùng Lombok trong các service
+
+- `@RequiredArgsConstructor` sinh constructor từ dependency `private final` như trong `CourseController` của e-learning và `CatalogVariantEventListener` của inventory-service. Xem [ProgressListener](progress-service/src/main/java/com/khangdev/learntrack/progress/ProgressListener.java) để thấy cách kết hợp với `@Slf4j`.
+- Giữ constructor tường minh khi có bước khởi tạo riêng. [OutboxRelay](enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/OutboxRelay.java) đăng ký gauge với Micrometer. [BadgeListener](badge-service/src/main/java/com/khangdev/learntrack/badge/BadgeListener.java) và [CompletionListener](completion-router/src/main/java/com/khangdev/learntrack/router/CompletionListener.java) đọc cấu hình lab qua `@Value` rồi khởi tạo trạng thái dùng chung giữa các lần nhận sự kiện.
+- Theo mẫu [InventoryItem](../e-commerce/backend/inventory-service/src/main/java/vn/commerce/inventory/entity/InventoryItem.java), entity có constructor rỗng `protected` cho Hibernate và dùng `@Getter` khi cần đọc từ lớp khác. [Enrollment](enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/Enrollment.java) chỉ mở getter cho `courseId`. Hàm `complete()` tăng đồng thời số bài đã học và version. Tránh `@Data` trên entity để giữ quyền thay đổi trạng thái trong các hàm nghiệp vụ.
+- [LessonCompletion](enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/LessonCompletion.java) dùng `@AllArgsConstructor(access = AccessLevel.PACKAGE)` để tạo snapshot. DTO và khóa ghép vẫn dùng Java `record`.
+
 ### Cấu trúc đề xuất
 
 Tham khảo [POM cha của e-commerce](../e-commerce/backend/pom.xml) và [POM của inventory-service](../e-commerce/backend/inventory-service/pom.xml) để tách quản lý phiên bản khỏi dependency riêng của từng service.
