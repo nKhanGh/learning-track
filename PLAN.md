@@ -1,6 +1,6 @@
 # Kế hoạch xây dựng LearnTrack với Spring Boot Microservices và Kafka
 
-> **Cập nhật sau triển khai** — Xem [README](README.md) để chạy đúng phiên bản hiện có và [hướng dẫn Kafka](docs/KAFKA.md) để đối chiếu từng mục. Kế hoạch dưới đây giữ các mục tiêu thiết kế ban đầu. Bản triển khai dùng Spring JDBC để thể hiện rõ SQL, một thư viện contracts sinh class chung, replay vào bộ nhớ, redrive badge về topic completed và script Compose cho kiểm thử Kafka/Registry. PostgreSQL được kiểm thử riêng bằng Testcontainers. Chưa có chuyển đổi dữ liệu outbox qua nhiều thế hệ schema hay cơ chế tự bầu relay dự phòng.
+> **Cập nhật sau triển khai** — Xem [README](README.md) để chạy đúng phiên bản hiện có và [hướng dẫn Kafka](docs/KAFKA.md) để đối chiếu từng mục. Kế hoạch dưới đây giữ các mục tiêu thiết kế ban đầu. Bản triển khai dùng Spring Data JPA với Hibernate và Flyway, một thư viện contracts sinh class chung, replay vào bộ nhớ, redrive badge về topic completed và script Compose cho kiểm thử Kafka/Registry. PostgreSQL được kiểm thử riêng bằng Testcontainers. Chưa có chuyển đổi dữ liệu outbox qua nhiều thế hệ schema hay cơ chế tự bầu relay dự phòng.
 
 **Mục tiêu** — Xây backend theo dõi tiến độ học và cấp huy hiệu bằng bốn microservice Spring Boot. Mỗi service có thể build, khởi động, dừng và triển khai riêng. Kafka là kênh trao đổi dữ liệu nghiệp vụ duy nhất giữa các service.
 

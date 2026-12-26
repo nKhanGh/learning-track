@@ -15,6 +15,18 @@ Hãy theo dõi E1 làm xong L1, bấm lại L1, sau đó làm L3 và L2. Gọi m
 
 **Ba thời điểm khác nhau** rất dễ bị nhầm. HTTP 201 chứng minh DB ghi đã commit. ACK của broker chứng minh producer nhận kết quả ghi theo cấu hình Kafka. Offset commit của từng group cho biết group đó lưu được tiến độ đọc. HTTP thành công trước khi relay thức dậy là bình thường. Lúc badge đã cấp xong, bảng progress vẫn có thể đang ở 2/3 vì hai group chạy độc lập.
 
+<a id="jpa"></a>
+
+### JPA bảo vệ dữ liệu khi nhiều request cùng đến như thế nào?
+
+Giả sử E1 đang ở 0/3 và hai tab cùng gửi PUT. [EnrollmentRepository.lockForCompletion](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/EnrollmentRepository.java) kiểm tra bài học thuộc đúng khóa và lấy khóa ghi `PESSIMISTIC_WRITE` trên enrollment. Tab thứ hai phải chờ giao dịch thứ nhất kết thúc.
+
+- Nếu cùng bài, sau khi tab thứ nhất commit, tab thứ hai tìm thấy [LessonCompletion](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/LessonCompletion.java) theo khóa ghép `(enrollmentId, lessonId)`. API trả lại snapshot cũ, kể cả khi tiến độ hiện tại đã cao hơn.
+- Nếu khác bài, tab thứ hai đọc số đếm mới. [Enrollment.complete](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/Enrollment.java) tăng số bài đã học và version. Hibernate theo dõi entity trong transaction và ghi thay đổi khi flush. Trường `version` là số thứ tự sự kiện do nghiệp vụ cấp. Khóa ghi đảm nhiệm việc tuần tự hóa.
+- `EntityManager.persist` thêm snapshot và sự kiện outbox vào cùng transaction. Nếu ghi lỗi, cả hai và thay đổi trên enrollment đều rollback. [OutboxRepository](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/OutboxRepository.java) chọn phiên bản đến hạn sớm nhất chưa bị phiên bản cũ chặn cho mỗi enrollment. Relay chờ ACK ngoài transaction ghi và cập nhật kết quả trong một transaction ngắn.
+
+Ở phía đọc, [ProgressRepository](../progress-service/src/main/java/com/khangdev/learntrack/progress/ProgressRepository.java) và [BadgeRepository](../badge-service/src/main/java/com/khangdev/learntrack/badge/BadgeRepository.java) dùng truy vấn Spring Data để lấy entity rồi service chuyển sang DTO. Khi ghi, `@NativeQuery` dùng `ON CONFLICT` để PostgreSQL kiểm tra và ghi trong cùng câu lệnh. Khóa inbox chặn cùng event ID. Điều kiện version chặn snapshot cũ, còn khóa ghép của badge chặn hai event ID khác nhau cùng cấp một loại huy hiệu cho E1.
+
 ### Bắt đầu từ các lớp nào?
 
 1. [CompletionController](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/CompletionController.java) chuyển hai UUID sang [CompletionService](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/CompletionService.java). Service khóa dòng, tìm lần hoàn thành cũ, tăng version rồi gọi [OutboxWriter](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/OutboxWriter.java).
@@ -305,7 +317,7 @@ Phân biệt khoảng chờ giữa hai lần thử với thời gian xử lý m�
 
 Với lần thử lại thứ k tính từ 1, công thức là `min(cap, initial × multiplier^(k-1))`. Initial 1 giây và multiplier 2 cho 1, 2, 4 giây. `attempts=4` tính cả lần đầu. Trong blocking retry, `setMaxAttempts(3)` của đối tượng backoff là ba khoảng chờ sau lần đầu.
 
-Relay dùng SQL `least(60,power(2,attempts))` với attempts trước cập nhật. Lần đầu từ 0 thành 1 nên đợi ít nhất 1 giây. Scheduler polling nên thời gian thực tế có thể lâu hơn. Với nhiều instance cùng gặp sự cố, thường cần thêm jitter để tránh cùng thức dậy. Bản học tập dùng delay cố định theo từng bước để dễ đo.
+`OutboxRepository.markFailure` dùng SQL `least(60,power(2,attempts))` với attempts trước cập nhật. Lần đầu từ 0 thành 1 nên đợi ít nhất 1 giây. Scheduler polling nên thời gian thực tế có thể lâu hơn. Với nhiều instance cùng gặp sự cố, thường cần thêm jitter để tránh cùng thức dậy. Bản học tập dùng delay cố định theo từng bước để dễ đo.
 
 ### 47. Producer Idempotency · Chống trùng do giao thức gửi lại
 
@@ -315,7 +327,7 @@ Nếu process khởi động lại rồi gọi một lệnh send mới cho dòng
 
 ### 48. Consumer Idempotency · Kết quả không đổi khi nhận lặp
 
-Trong `ProgressProjector.apply`, thao tác đầu là `INSERT INTO consumer_inbox ... ON CONFLICT DO NOTHING`. Nếu trả 0 dòng, bỏ qua duplicate. Nếu thêm được dòng nhưng upsert thất bại, transaction rollback cả inbox để lần thử tiếp theo vẫn xử lý được. Kiểm tra kiểu SELECT trước rồi INSERT sau mà không có unique constraint sẽ có race condition.
+Trong `ProgressProjector.apply`, `ProgressRepository.claim` chạy `INSERT INTO consumer_inbox ... ON CONFLICT DO NOTHING`. Nếu trả 0 dòng, bỏ qua duplicate. Nếu thêm được dòng nhưng upsert thất bại, transaction rollback cả inbox để lần thử tiếp theo vẫn xử lý được. Kiểm tra kiểu SELECT trước rồi INSERT sau mà không có unique constraint sẽ có race condition.
 
 Ba lớp bảo vệ khác nhau gồm inbox theo event ID, điều kiện version chống ghi lùi, và khóa nghiệp vụ `(enrollment_id, badge_type)` chống hai sự kiện khác ID cấp cùng thành tích. Xem [ProgressDatabaseTest](../progress-service/src/test/java/com/khangdev/learntrack/progress/ProgressDatabaseTest.java) và [BadgeDatabaseTest](../badge-service/src/test/java/com/khangdev/learntrack/badge/BadgeDatabaseTest.java). Mỗi DB có inbox riêng, nên progress xử lý trước không chặn badge.
 
@@ -421,7 +433,7 @@ Bài thử đặt `segment.bytes=1048576` và `segment.ms=30000`. `Records.logs`
 
 ### 65. Message Ordering · Từ request đến kết quả cuối
 
-Thứ tự offset chỉ được đảm bảo trong cùng một partition. Để biến nó thành thứ tự nghiệp vụ, cần bảo vệ trước và sau Kafka. Trước Kafka, `SELECT ... FOR UPDATE` tuần tự hóa thay đổi cùng enrollment. Relay không cho version sau vượt qua version chưa phát. Tại Kafka, key cố định đưa các event vào cùng partition nếu số partition và cách serialize key không đổi.
+Thứ tự offset chỉ được đảm bảo trong cùng một partition. Để biến nó thành thứ tự nghiệp vụ, cần bảo vệ trước và sau Kafka. Trước Kafka, khóa ghi `PESSIMISTIC_WRITE` tuần tự hóa thay đổi cùng enrollment. Relay không cho version sau vượt qua version chưa phát. Tại Kafka, key cố định đưa các event vào cùng partition nếu số partition và cách serialize key không đổi.
 
 Sau Kafka, xử lý song song, retry topic và redrive có thể làm thứ tự hoàn thành khác thứ tự ban đầu. Version guard ở progress ngăn trạng thái lùi. Badge dùng khóa duy nhất vì thao tác cấp một lần không cần thực hiện theo thứ tự bài học. Hai group khác nhau có thể quan sát cùng event ở hai thời điểm khác nhau.
 
