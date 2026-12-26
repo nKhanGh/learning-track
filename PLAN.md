@@ -1,12 +1,12 @@
 # Kế hoạch xây dựng LearnTrack với Spring Boot Microservices và Kafka
 
-> **Cập nhật sau triển khai** — Xem [README](README.md) để chạy đúng phiên bản hiện có và [hướng dẫn Kafka](docs/KAFKA.md) để đối chiếu từng mục. Kế hoạch dưới đây giữ các mục tiêu thiết kế ban đầu. Bản triển khai dùng Spring Data JPA với Hibernate và Flyway, một thư viện contracts sinh class chung, replay vào bộ nhớ, redrive badge về topic completed và script Compose cho kiểm thử Kafka/Registry. PostgreSQL được kiểm thử riêng bằng Testcontainers. Chưa có chuyển đổi dữ liệu outbox qua nhiều thế hệ schema hay cơ chế tự bầu relay dự phòng.
+> **Cập nhật sau triển khai** — Xem [README](README.md) để chạy đúng phiên bản hiện có và [hướng dẫn Kafka](docs/KAFKA.md) để đối chiếu từng mục. Kế hoạch dưới đây giữ các mục tiêu thiết kế ban đầu. Bản triển khai dùng Spring Data JPA với Hibernate và Flyway, một thư viện contracts sinh class chung, replay vào bộ nhớ, redrive badge về topic completed và script Compose cho kiểm thử Kafka/Registry. PostgreSQL được kiểm thử riêng bằng Testcontainers.
 
 **Mục tiêu** — Xây backend theo dõi tiến độ học và cấp huy hiệu bằng bốn microservice Spring Boot. Mỗi service có thể build, khởi động, dừng và triển khai riêng. Kafka là kênh trao đổi dữ liệu nghiệp vụ duy nhất giữa các service.
 
 **MVP (M0–M2)** chạy `enrollment-service` và `progress-service` cùng PostgreSQL, một broker KRaft và Schema Registry. M3 thực hành scale consumer. M4 thêm `completion-router` và `badge-service`. Chỉ cần cụm ba nút khi thử chịu lỗi ở M5.
 
-**Không dùng CDC, Debezium hay Kafka Connect.** Trong `enrollment-service`, ứng dụng ghi event vào bảng outbox cùng transaction với dữ liệu nghiệp vụ. Một tác vụ Spring `@Scheduled` định kỳ đọc các dòng chờ gửi và phát qua `KafkaTemplate`. Cách này giữ được event khi broker tạm ngừng mà không cần đọc WAL hay chạy connector.
+**Gửi trực tiếp bằng `KafkaTemplate.send()`**. Mỗi PUT mới chờ ACK ngay trong request. Không dùng CDC, Debezium, Kafka Connect hay tác vụ định kỳ để gửi sự kiện.
 
 Giới hạn phạm vi ở backend chạy local với dữ liệu mẫu. Gọi trực tiếp từng API theo cổng, bỏ qua gateway, service discovery, đăng nhập và frontend. Bỏ ZooKeeper và các API đã bị loại bỏ. Auto commit và at-most-once chỉ dùng trong bài thực hành riêng.
 
@@ -26,7 +26,7 @@ Seed hai lượt đăng ký học `E1`, `E2` cho cùng khóa có ba bài `L1`, `
 
 | API | Hành vi cần triển khai | Nghiệm thu |
 | --- | --- | --- |
-| `PUT /api/v1/enrollments/{id}/lessons/{lessonId}/completion` | Ghi hoàn thành bài học và outbox trong một transaction PostgreSQL. | Lần đầu trả `201` và `{eventId, version, completedCount, totalLessons}`. Gọi lại trả `200` với kết quả ban đầu, không tăng version hay phát event mới. |
+| `PUT /api/v1/enrollments/{id}/lessons/{lessonId}/completion` | Flush JPA, gửi Kafka, đợi ACK, commit DB. Lỗi gửi trả `503`. | Lần đầu trả `201` và `{eventId, version, completedCount, totalLessons}`. Gọi lại trả `200` với kết quả ban đầu, không tăng version hay phát event mới. |
 | `GET /api/v1/enrollments/{id}/progress` | Đọc bảng tổng hợp do consumer cập nhật. | Trả `200` với `{completedCount, totalLessons, status, appliedVersion}`. Ban đầu là `0/3`, version 0. |
 | `GET /api/v1/enrollments/{id}/badges` | Đọc huy hiệu đã cấp, bổ sung ở M4. | Trả danh sách rỗng hoặc đúng một huy hiệu `COURSE_FINISHER`. |
 
@@ -40,14 +40,14 @@ Client so sánh `appliedVersion` với `version` từ PUT. Khi `appliedVersion >
 
 | Microservice | Cổng local | Trách nhiệm | Dữ liệu sở hữu |
 | --- | --- | --- | --- |
-| `enrollment-service` | 8081 | Nhận PUT, kiểm tra bài học, cập nhật số bài và phát `LessonCompleted` qua polling outbox. | `enrollment_db` |
+| `enrollment-service` | 8081 | Nhận PUT, kiểm tra bài học, cập nhật số bài và phát `LessonCompleted` bằng `KafkaTemplate.send`. | `enrollment_db` |
 | `progress-service` | 8082 | Đọc `LessonCompleted` với group `progress-view-v1`, cập nhật bảng tiến độ và phục vụ GET progress. | `progress_db` |
 | `completion-router` | 8083 | Worker đọc cùng topic với group `completion-router-v1`, phát `CourseCompleted` khi đủ số bài. Chỉ mở HTTP cho Actuator. | Không cần DB, dùng Kafka transaction. |
 | `badge-service` | 8084 | Đọc `CourseCompleted` với group `badge-v1`, cấp huy hiệu một lần và phục vụ GET badges. | `badge_db` |
 
 ```text
-PUT :8081 → enrollment-service → enrollment_db (completion + enrollment + outbox)
-               └─ @Scheduled → KafkaTemplate (key = enrollmentId)
+PUT :8081 → enrollment-service → enrollment_db (flush → chờ Kafka ACK → commit)
+               └─ KafkaTemplate.send (key = enrollmentId)
                     └─ learning.progress.v1 (Avro)
                          ├─ progress-service → progress_db → GET :8082
                          └─ completion-router → Kafka transaction
@@ -77,17 +77,15 @@ PUT :8081 → enrollment-service → enrollment_db (completion + enrollment + ou
 
 | Mã đã tham khảo | Áp dụng vào LearnTrack |
 | --- | --- |
-| `e-learning/backend` · [CourseController](../e-learning/backend/src/main/java/com/khangdev/elearningbe/controller/CourseController.java) và [CourseEventOutboxServiceImpl](../e-learning/backend/src/main/java/com/khangdev/elearningbe/service/impl/course/CourseEventOutboxServiceImpl.java) | Tách DTO và service. Đặt transaction ở use case. `OutboxWriter.record()` trên bean riêng dùng `Propagation.MANDATORY` để phát hiện gọi ngoài transaction. |
-| [OutboxPublisher](../e-learning/backend/src/main/java/com/khangdev/elearningbe/service/impl/course/OutboxPublisher.java) và [CoursePipelineMetrics](../e-learning/backend/src/main/java/com/khangdev/elearningbe/observability/CoursePipelineMetrics.java) | Giữ cơ chế chờ broker xác nhận, đếm số lần gửi và đo backlog. Tách việc chờ Kafka khỏi transaction giữ khóa DB. |
+| `e-learning/backend` · [CourseController](../e-learning/backend/src/main/java/com/khangdev/elearningbe/controller/CourseController.java) | Tách DTO, controller và service. Đặt transaction ở use case. |
 | [KafkaConfig](../e-learning/backend/src/main/java/com/khangdev/elearningbe/configuration/KafkaConfig.java) và [CourseIndexImpl](../e-learning/backend/src/main/java/com/khangdev/elearningbe/service/impl/course/CourseIndexImpl.java) | Học cách ack sau commit, bỏ event cũ, retry và DLT. Tách cấu hình theo listener vì mỗi luồng có yêu cầu khác nhau. |
-| [OutboxEventRepositoryIntegrationTest](../e-learning/backend/src/test/java/com/khangdev/elearningbe/integration/OutboxEventRepositoryIntegrationTest.java) | Test truy vấn và khóa trên PostgreSQL thật bằng Testcontainers. Thêm test hai request đồng thời và crash sau ACK. |
 | `e-commerce/backend/inventory-service` · [CatalogVariantEventListener](../e-commerce/backend/inventory-service/src/main/java/vn/commerce/inventory/messaging/CatalogVariantEventListener.java) và [CatalogVariantProjectionService](../e-commerce/backend/inventory-service/src/main/java/vn/commerce/inventory/messaging/CatalogVariantProjectionService.java) | Dự án này dùng RabbitMQ. Áp dụng cách tách listener mỏng, kiểm tra hợp đồng, inbox và version. Dùng ràng buộc unique trong DB để xử lý cả hai consumer chạy đồng thời. |
 | [ArchitectureTest](../e-commerce/backend/inventory-service/src/test/java/vn/commerce/inventory/ArchitectureTest.java) | Dùng ArchUnit chặn controller gọi repository, chiều phụ thuộc ngược và vòng phụ thuộc giữa các package. |
 
 ### Dùng Lombok trong các service
 
 - `@RequiredArgsConstructor` sinh constructor từ dependency `private final` như trong `CourseController` của e-learning và `CatalogVariantEventListener` của inventory-service. Xem [ProgressListener](progress-service/src/main/java/com/khangdev/learntrack/progress/ProgressListener.java) để thấy cách kết hợp với `@Slf4j`.
-- Giữ constructor tường minh khi có bước khởi tạo riêng. [OutboxRelay](enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/OutboxRelay.java) đăng ký gauge với Micrometer. [BadgeListener](badge-service/src/main/java/com/khangdev/learntrack/badge/BadgeListener.java) và [CompletionListener](completion-router/src/main/java/com/khangdev/learntrack/router/CompletionListener.java) đọc cấu hình lab qua `@Value` rồi khởi tạo trạng thái dùng chung giữa các lần nhận sự kiện.
+- Giữ constructor tường minh khi có bước khởi tạo riêng. [BadgeListener](badge-service/src/main/java/com/khangdev/learntrack/badge/BadgeListener.java) và [CompletionListener](completion-router/src/main/java/com/khangdev/learntrack/router/CompletionListener.java) đọc cấu hình lab qua `@Value` rồi khởi tạo trạng thái dùng chung giữa các lần nhận sự kiện.
 - Theo mẫu [InventoryItem](../e-commerce/backend/inventory-service/src/main/java/vn/commerce/inventory/entity/InventoryItem.java), entity có constructor rỗng `protected` cho Hibernate và dùng `@Getter` khi cần đọc từ lớp khác. [Enrollment](enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/Enrollment.java) chỉ mở getter cho `courseId`. Hàm `complete()` tăng đồng thời số bài đã học và version. Tránh `@Data` trên entity để giữ quyền thay đổi trạng thái trong các hàm nghiệp vụ.
 - [LessonCompletion](enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/LessonCompletion.java) dùng `@AllArgsConstructor(access = AccessLevel.PACKAGE)` để tạo snapshot. DTO và khóa ghép vẫn dùng Java `record`.
 
@@ -100,7 +98,7 @@ kafka-learning/
   pom.xml                    # parent, modules, dependencyManagement, pluginManagement
   mvnw, mvnw.cmd
   contracts/                 # LessonCompleted.avsc, CourseCompleted.proto, fixtures
-  enrollment-service/        # CompletionService, OutboxWriter, OutboxRelay
+  enrollment-service/        # CompletionService gọi KafkaTemplate trực tiếp
   progress-service/          # ProgressListener, ProgressProjector, ProgressController
   completion-router/         # CompletionListener, CompletionPublisher
   badge-service/             # BadgeListener, BadgeIssuer, BadgeController
@@ -115,8 +113,8 @@ src/main/java/com/khangdev/learntrack/<service>/
   api/            controller, request, response và xử lý lỗi HTTP
   application/    use case và ranh giới transaction
   domain/         quy tắc nghiệp vụ
-  persistence/    JPA entity, repository, inbox hoặc outbox cục bộ
-  messaging/      listener, publisher, mapper, tác vụ relay nếu có
+  persistence/    JPA entity, repository và inbox phía consumer
+  messaging/      listener, publisher, mapper
   config/         cấu hình Kafka, Clock, metrics
 src/main/resources/db/migration/   # chỉ với service có DB
 ```
@@ -135,7 +133,6 @@ src/main/resources/db/migration/   # chỉ với service có DB
 | --- | --- | --- |
 | `enrollment_db` | `enrollment`, `course_lesson` | Lưu khóa học, số bài cố định, số bài đã xong và version tăng dần. Khóa hàng enrollment khi ghi, kiểm tra bài thuộc khóa rồi mới tăng bộ đếm. |
 | `enrollment_db` | `lesson_completion` | Unique `(enrollment_id, lesson_id)`. Lưu `event_id`, version và kết quả lúc ghi để trả lại đúng kết quả khi request lặp. |
-| `enrollment_db` | `outbox_event` | PK `event_id`, unique `(enrollment_id, version)`. Lưu topic, key, snapshot JSONB bất biến, phiên bản contract, trace ID, trạng thái, attempts, next_attempt_at và lỗi gần nhất. Index theo trạng thái và thời gian đến hạn. |
 | `progress_db` | `progress_view` | PK `enrollment_id`. Upsert snapshot chỉ khi version lớn hơn `applied_version`. |
 | `badge_db` | `badge` | Unique `(enrollment_id, badge_type)`. Lưu event nguồn và thời điểm cấp để kiểm tra cấp trùng. |
 | `progress_db` và `badge_db` | Mỗi DB có một bảng `consumer_inbox` riêng | PK `(handler, event_id)`. Dùng `INSERT … ON CONFLICT DO NOTHING` trong cùng transaction với cập nhật nghiệp vụ ở DB đó. Handler ổn định qua các lần retry. |
@@ -185,20 +182,20 @@ Ví dụ dữ liệu logic của `LessonCompleted` trước khi serialize Avro, 
 
 - [ ] Tạo Maven Wrapper, POM cha và hai module MVP. Cấu hình format, health check, Compose hạ tầng, Compose ứng dụng và script tạo/kiểm tra topic. Mỗi service có image, cấu hình môi trường và endpoint `/actuator/health` riêng. Tại M4 bổ sung hai module còn lại.
 - [ ] Tạo database và role riêng cho từng service có lưu trữ. Test tài khoản của service này không kết nối được database của service khác. Chạy migration và seed fixture bằng đúng service sở hữu dữ liệu.
-- [ ] Tạo `.avsc`, `.proto` và cấu hình generate Java khi build. Đăng ký schema theo subject `<topic>-value` trước khi app chạy. Tắt tự đăng ký ở runtime. Giữ được writer schema cũ để relay phát các dòng outbox cũ sau nâng cấp.
+- [ ] Tạo `.avsc`, `.proto` và cấu hình generate Java khi build. Đăng ký schema theo subject `<topic>-value` trước khi app chạy. Tắt tự đăng ký ở runtime.
 - [ ] Viết smoke test serialize → Kafka → deserialize qua Registry thật cho cả Avro và Protobuf. Kiểm tra key, headers, schema và giá trị đọc lại. Script khởi tạo chạy hai lần không thay đổi dữ liệu hiện có.
 
 **Đạt khi** một máy sạch có JDK và Docker chạy được test trên một broker. CI báo lỗi nếu thiếu hạ tầng cần cho integration test.
 
-### M1 · enrollment-service và polling outbox
+### M1 · enrollment-service gửi trực tiếp
 
-- [ ] Trong một DB transaction, khóa enrollment, kiểm tra hoàn thành trùng, thêm completion, tăng version và ghi snapshot vào outbox. Không gọi Kafka hay Registry trong transaction này.
-- [ ] Tạo `OutboxRelay` trong `enrollment-service`, chạy `@Scheduled(fixedDelayString = "${app.outbox.poll-delay:1s}")`. Chỉ bật scheduler trên một instance bằng `app.outbox.enabled`. Mỗi lượt lấy tối đa 50 dòng đến hạn, chỉ chọn version chưa phát nhỏ nhất của từng enrollment. Không vượt qua version đang chờ retry hoặc `FAILED` của cùng key.
-- [ ] Đọc batch trong transaction ngắn, đóng transaction rồi gửi bằng `KafkaTemplate.send()`. Khi nhận ACK, đánh dấu `PUBLISHED` trong transaction mới. Nếu chưa nhận ACK, giữ nguyên event ID để retry. Không tạo tiến trình relay riêng.
-- [ ] Cấu hình `acks=all`, `enable.idempotence=true`, `max.in.flight.requests.per.connection=5`, retries dương và `delivery.timeout.ms=120000`. Chờ future đủ lâu cho ngân sách gửi. Producer tự thử lại lỗi hạ tầng trong giới hạn này. Nếu vẫn thất bại, relay lên lịch lại sau 1, 2, 4… tối đa 60 giây, chuyển `FAILED` sau 10 lượt và cho phép chạy lại có kiểm soát.
-- [ ] Log kết quả ACK gồm `eventId, key, topic, partition, offset`. Producer idempotency bảo vệ retry của client. Nếu relay chết sau ACK và gửi lại bằng lệnh send mới, Kafka vẫn có thể lưu thêm một record cùng event ID.
+- [x] Khóa enrollment, trả snapshot cũ nếu lặp, ghi completion, tăng version và flush để kiểm tra ràng buộc DB.
+- [x] Mã hóa Avro với Schema Registry. Gọi `kafkaTemplate.send(record).get(20, TimeUnit.SECONDS)` một lần cho mỗi completion mới.
+- [x] Khi nhận ACK, log trace ID, event ID, key, topic, partition và offset rồi commit DB. Gửi lỗi trả `503`, rollback và để client quyết định khi nào gọi lại.
+- [x] Bật `acks=all`, `enable.idempotence=true`, `max.in.flight.requests.per.connection=5`. Producer tự retry trong `delivery.timeout.ms=15000`. HA dùng RF 3, min ISR 2.
+- [x] Kiểm thử giới hạn của hai hệ thống độc lập. Nếu Kafka đã nhận record, rollback PostgreSQL không thể thu hồi record đó.
 
-**Đạt khi** rollback DB không để lại outbox, hai PUT đồng thời chỉ tạo một completion, broker tạm ngừng làm tăng backlog và khi hồi phục thứ tự version của từng key vẫn đúng. Đối chiếu [cấu hình producer](https://kafka.apache.org/44/configuration/producer-configs/).
+**Đạt khi** hai PUT cùng bài chỉ tạo một completion. Khi broker từ chối ghi, PUT trả `503`. Khôi phục cấu hình topic và thử lại phải tạo version 1. Xem [cấu hình producer](https://kafka.apache.org/44/configuration/producer-configs/).
 
 ### M2 · progress-service, manual commit và blocking retry
 
@@ -274,13 +271,13 @@ Compaction diễn ra bất đồng bộ. Đặt ngưỡng dọn thấp và segme
 | Tầng | Kiểm thử bắt buộc |
 | --- | --- |
 | Unit và HTTP | Quy tắc hoàn thành, idempotent PUT, ánh xạ DTO/event, validation, lỗi 400/404, giới hạn retry. |
-| PostgreSQL | Flyway trên DB rỗng, rollback outbox, tranh chấp cùng bài và khác bài, inbox trùng, nhận version đảo thứ tự. |
+| PostgreSQL | Flyway trên DB rỗng, rollback khi gửi Kafka lỗi, tranh chấp cùng bài và khác bài, inbox trùng, nhận version đảo thứ tự. |
 | Kafka và Registry | Testcontainers với broker KRaft thật, PostgreSQL và Registry. Kiểm tra routing theo key, restart, offset, lỗi bytes, retry, DLT, redrive, transaction abort và tương thích schema. |
 | Đầu cuối | Chạy bốn tiến trình độc lập với E1/E2, tạo ít nhất 100 enrollment để quan sát phân phối partition và lag. Dừng service ghi sau ACK và dừng service đọc sau DB commit bằng điểm gây lỗi chỉ bật trong test. |
 | Cô lập lỗi | Tắt `progress-service` rồi hoàn tất khóa học. PUT vẫn thành công và `badge-service` vẫn cấp huy hiệu. Bật lại service tiến độ và đợi lag về 0. Lặp lại với `badge-service` bị tắt, kiểm tra tiến độ và huy hiệu sau phục hồi. |
 | Vận hành | Chạy M5 trên cụm ba nút riêng. Tách bài chờ cleaner ở M6 khỏi bộ test nhanh để tránh phụ thuộc thời gian dọn log. |
 
-**Quan sát** — Log có cấu trúc với `service, instanceId, traceId, eventId, enrollmentId, version, groupId, topic, partition, offset, attempt, outcome`. Theo dõi số outbox pending/failed, tuổi dòng pending lâu nhất, thời gian publish, số duplicate/stale, retry, DLT, rebalance và lag theo group/partition. Tách độ trễ thời gian từ `occurredAt` khỏi khoảng cách offset. Không đưa UUID hoặc payload vào nhãn metric.
+**Quan sát** — Log có cấu trúc với `service, instanceId, traceId, eventId, enrollmentId, version, groupId, topic, partition, offset, attempt, outcome`. Theo dõi thời gian publish, số duplicate/stale, retry, DLT, rebalance và lag theo group/partition. Tách độ trễ thời gian từ `occurredAt` khỏi khoảng cách offset. Không đưa UUID hoặc payload vào nhãn metric.
 
 **Các lệnh cần hỗ trợ sau khi triển khai** — Đây là giao diện dự kiến của project, các script sẽ được tạo theo từng mốc.
 

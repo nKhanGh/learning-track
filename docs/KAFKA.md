@@ -6,14 +6,14 @@
 
 Hãy theo dõi E1 làm xong L1, bấm lại L1, sau đó làm L3 và L2. Gọi mã của ba event lần lượt là A, B, C. Version được tính theo lượt đăng ký, nên hai học viên cùng học một khóa có thể cùng ở version 1.
 
-| Bước | DB ghi sau PUT | Dòng outbox mới | Bảng tiến độ sau khi bắt kịp | Router |
+| Bước | DB ghi sau PUT | Event gửi trực tiếp | Bảng tiến độ sau khi bắt kịp | Router |
 | --- | --- | --- | --- | --- |
 | E1 hoàn thành L1 | 1/3 v1 | A | 1/3 v1 | Chỉ commit offset |
 | E1 gửi lại L1 | 1/3 v1 | Không có | 1/3 v1 | Không có record mới |
 | E1 hoàn thành L3 | 2/3 v2 | B | 2/3 v2 | Chỉ commit offset |
 | E1 hoàn thành L2 | 3/3 v3 | C | 3/3 v3 | Gửi CourseCompleted D với sourceEventId bằng C |
 
-**Ba thời điểm khác nhau** rất dễ bị nhầm. HTTP 201 chứng minh DB ghi đã commit. ACK của broker chứng minh producer nhận kết quả ghi theo cấu hình Kafka. Offset commit của từng group cho biết group đó lưu được tiến độ đọc. HTTP thành công trước khi relay thức dậy là bình thường. Lúc badge đã cấp xong, bảng progress vẫn có thể đang ở 2/3 vì hai group chạy độc lập.
+**Ba thời điểm khác nhau**. Với PUT mới, broker ACK trước, PostgreSQL commit sau rồi API mới trả `201`. Cả hai group có thể đọc ngay khi record đã khả dụng trên Kafka, kể cả trước khi PUT trả về. Offset commit của mỗi group phản ánh tiến độ riêng. Lúc badge đã cấp xong, bảng progress vẫn có thể ở 2/3.
 
 <a id="jpa"></a>
 
@@ -23,14 +23,14 @@ Giả sử E1 đang ở 0/3 và hai tab cùng gửi PUT. [EnrollmentRepository.l
 
 - Nếu cùng bài, sau khi tab thứ nhất commit, tab thứ hai tìm thấy [LessonCompletion](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/LessonCompletion.java) theo khóa ghép `(enrollmentId, lessonId)`. API trả lại snapshot cũ, kể cả khi tiến độ hiện tại đã cao hơn.
 - Nếu khác bài, tab thứ hai đọc số đếm mới. [Enrollment.complete](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/Enrollment.java) tăng số bài đã học và version. Hibernate theo dõi entity trong transaction và ghi thay đổi khi flush. Trường `version` là số thứ tự sự kiện do nghiệp vụ cấp. Khóa ghi đảm nhiệm việc tuần tự hóa.
-- `EntityManager.persist` thêm snapshot và sự kiện outbox vào cùng transaction. Nếu ghi lỗi, cả hai và thay đổi trên enrollment đều rollback. [OutboxRepository](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/OutboxRepository.java) chọn phiên bản đến hạn sớm nhất chưa bị phiên bản cũ chặn cho mỗi enrollment. Relay chờ ACK ngoài transaction ghi và cập nhật kết quả trong một transaction ngắn.
+- `EntityManager.persist` thêm snapshot. `flush()` đẩy các thay đổi xuống PostgreSQL để phát hiện sớm lỗi ràng buộc. Transaction vẫn mở và giữ khóa trong lúc gửi Kafka. Nếu không xác nhận được lần gửi thì service ném `PublishFailure` để rollback trước khi controller trả `503`.
 
 Ở phía đọc, [ProgressRepository](../progress-service/src/main/java/com/khangdev/learntrack/progress/ProgressRepository.java) và [BadgeRepository](../badge-service/src/main/java/com/khangdev/learntrack/badge/BadgeRepository.java) dùng truy vấn Spring Data để lấy entity rồi service chuyển sang DTO. Khi ghi, `@NativeQuery` dùng `ON CONFLICT` để PostgreSQL kiểm tra và ghi trong cùng câu lệnh. Khóa inbox chặn cùng event ID. Điều kiện version chặn snapshot cũ, còn khóa ghép của badge chặn hai event ID khác nhau cùng cấp một loại huy hiệu cho E1.
 
 ### Bắt đầu từ các lớp nào?
 
-1. [CompletionController](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/CompletionController.java) chuyển hai UUID sang [CompletionService](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/CompletionService.java). Service khóa dòng, tìm lần hoàn thành cũ, tăng version rồi gọi [OutboxWriter](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/OutboxWriter.java).
-2. [OutboxRelay](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/OutboxRelay.java) chọn event đầu hàng cho mỗi key. [EventCodec](../contracts/src/main/java/com/khangdev/events/EventCodec.java) mã hóa snapshot thành bytes có thông tin schema. Tên topic tập trung ở [Topics](../contracts/src/main/java/com/khangdev/events/Topics.java).
+1. [CompletionController](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/CompletionController.java) chuyển hai UUID sang [CompletionService](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/CompletionService.java). Service khóa dòng, tìm lần hoàn thành cũ, tăng version và gọi `send` ngay trong cùng request.
+2. [EventCodec](../contracts/src/main/java/com/khangdev/events/EventCodec.java) mã hóa snapshot thành bytes có thông tin schema. Tên topic tập trung ở [Topics](../contracts/src/main/java/com/khangdev/events/Topics.java).
 3. [ProgressListener](../progress-service/src/main/java/com/khangdev/learntrack/progress/ProgressListener.java) chuyển bytes cho codec rồi gọi [ProgressProjector](../progress-service/src/main/java/com/khangdev/learntrack/progress/ProgressProjector.java). [ProgressController](../progress-service/src/main/java/com/khangdev/learntrack/progress/ProgressController.java) đọc đúng bảng vừa cập nhật.
 4. Cùng lúc, [CompletionListener](../completion-router/src/main/java/com/khangdev/learntrack/router/CompletionListener.java) cũng nhận event. [CompletionMapper](../completion-router/src/main/java/com/khangdev/learntrack/router/CompletionMapper.java) chỉ sinh đầu ra khi số bài hoàn thành bằng tổng số bài.
 5. [BadgeListener](../badge-service/src/main/java/com/khangdev/learntrack/badge/BadgeListener.java) đọc output đã commit, [BadgeIssuer](../badge-service/src/main/java/com/khangdev/learntrack/badge/BadgeIssuer.java) ghi huy hiệu, [BadgeController](../badge-service/src/main/java/com/khangdev/learntrack/badge/BadgeController.java) trả nó cho client.
@@ -41,7 +41,20 @@ Giả sử E1 đang ở 0/3 và hai tab cùng gửi PUT. [EnrollmentRepository.l
 
 Producer biết địa chỉ khởi đầu qua `bootstrap.servers`. Nó lấy metadata để tìm leader của partition cần ghi, gom bản ghi thành batch và gửi qua mạng. Một lần gọi `send` trả về future trước khi broker xác nhận. Nếu chỉ log ngay sau lệnh gọi, ta có thể báo thành công khi request vẫn đang trên đường đi.
 
-Trong `OutboxRelay.send`, `kafka.send(record).get(190, TimeUnit.SECONDS)` đợi future. Thành công trả `RecordMetadata` gồm topic, partition, offset. Chờ tuần tự giúp dễ quan sát thứ tự và lỗi, đổi lại một lần send chậm có thể trì hoãn cả batch. Router cũng là producer, nhưng nằm trong Kafka transaction.
+<a id="direct-send"></a>
+
+Trong [CompletionService.send](../enrollment-service/src/main/java/com/khangdev/learntrack/enrollment/CompletionService.java), `kafkaTemplate.send(record)` trả về một `CompletableFuture`. Gọi `.get(20, TimeUnit.SECONDS)` để đợi xác nhận theo [hướng dẫn Spring Kafka](https://docs.spring.io/spring-kafka/reference/kafka/sending-messages.html). Log ACK chứa topic, partition, offset, trace ID và event ID. Đây là producer thông thường. Router có transaction Kafka riêng.
+
+| Tình huống | Kết quả quan sát được |
+| --- | --- |
+| PUT trùng sau khi commit | Trả `200` và snapshot cũ, không gọi producer. |
+| Flush JPA lỗi trước khi gửi | Transaction rollback, chưa có lệnh send. |
+| ISR thấp hơn ngưỡng trước khi ghi | Producer thử lại lỗi tạm thời. Nếu hết thời gian, API trả `503 PUBLISH_UNCONFIRMED`, DB rollback. |
+| ACK thành công và DB commit | API trả `201`. Consumer có thể vẫn đang xử lý. |
+| Broker ghi được nhưng phản hồi thất lạc | Khi không nhận được xác nhận, API có thể trả `503` dù Kafka đã lưu record. |
+| ACK thành công rồi DB commit lỗi hoặc tiến trình chết | Kafka vẫn có record, DB có thể chưa ghi. Cần đối chiếu log ACK, event ID và dữ liệu nghiệp vụ. |
+
+PostgreSQL và Kafka có hai lần ghi độc lập. [Spring Kafka mô tả giới hạn khi phối hợp transaction](https://docs.spring.io/spring-kafka/reference/kafka/transactions.html). Trên luồng này chỉ JPA mở transaction. Client có thể thử lại cùng PUT sau lỗi, nhưng nếu DB đã rollback, lần thử mới sẽ sinh event ID mới. Inbox chỉ chặn được cùng ID. Hai snapshot cùng version được lọc ở progress và khóa nghiệp vụ bảo vệ badge, song những cơ chế này không thu hồi được một sự kiện phát nhầm. Việc đợi ACK còn giữ kết nối DB và khóa của enrollment lâu hơn khi mạng chậm.
 
 ### 02. Consumer · Bên đọc record
 
@@ -81,7 +94,7 @@ Snapshot mang cả `completedCount`, `totalLessons` và `version`. Khi nhận v3
 
 ### 08. Message / Record · Một lần ghi cụ thể
 
-Một event A có thể được phát hai lần. Lần thứ nhất vào partition 2 offset 0, relay chết trước khi cập nhật trạng thái DB, lần thứ hai vào offset 1. Hai record khác vị trí nhưng cùng `eventId`. Nếu chống trùng chỉ bằng offset, nghiệp vụ sẽ chạy hai lần.
+Nếu redrive cùng event A, record nguồn và record phát lại nằm ở hai vị trí khác nhau nhưng có thể cùng `eventId`. Nếu chỉ chống trùng bằng offset, nghiệp vụ có thể chạy hai lần.
 
 Một record có key, value, timestamp và headers. Khi đọc, client còn biết topic, partition và offset. Một record chuyển sang retry topic có vị trí mới. Giữ event ID xuyên suốt giúp liên kết các lần phát.
 
@@ -93,7 +106,7 @@ Nếu dùng event ID ngẫu nhiên làm key, các version có thể tới nhiề
 
 ### 10. Message Value · Dữ liệu thực tế
 
-Trong PostgreSQL, outbox lưu snapshot JSONB để dễ kiểm tra. Khi gửi, relay giải mã JSON theo schema, tạo `LessonCompleted` rồi dùng Avro serializer. Kafka nhận bytes. Dữ liệu đọc qua console consumer dạng văn bản có thể trông như ký tự lạ. CLI `replay` dùng đúng codec để dựng lại tiến độ.
+`CompletionService` tạo `LessonCompleted` từ snapshot, rồi `EventCodec.encode` dùng Avro serializer để tạo bytes trước khi gọi `send`. CLI `replay` dùng cùng codec để đọc lại tiến độ.
 
 Độ dài value không phải số trường. Ví dụ output Protobuf của E1 trong lần chạy thử dài 192 byte, gồm thông tin wire format. Value null trên topic compact có ý nghĩa xóa key, xem mục 63.
 
@@ -181,13 +194,13 @@ Một thread xử lý nghiệp vụ có thể bị kẹt trong khi cơ chế hea
 
 Spring thay ta gọi `poll`, giải mã cơ bản và chuyển từng record cho listener. `max.poll.records=10` giới hạn số record trả cho ứng dụng mỗi lượt, không giới hạn tuyệt đối số bytes mạng hay các batch đã cache. `max.poll.interval.ms` giới hạn khoảng cách giữa các poll.
 
-Nếu xử lý 10 record, mỗi record tốn 2 giây, một lượt có thể mất 20 giây trước khi tính mạng và retry. Cần tính cả thời gian DB chậm, timeout và backoff. Giảm batch, giới hạn timeout hoặc tách công việc dài giúp tránh bị thu hồi partition. Poll Kafka và `@Scheduled` đọc bảng outbox là hai vòng lặp riêng.
+Nếu xử lý 10 record, mỗi record tốn 2 giây, một lượt có thể mất 20 giây trước khi tính mạng và retry. Cần tính cả thời gian DB chậm, timeout và backoff. Giảm batch, giới hạn timeout hoặc tách công việc dài giúp tránh bị thu hồi partition.
 
 ### 25. Consumer Lag · Đọc chậm bao nhiêu?
 
 Với log không có khoảng trống, có thể tính gần đúng `lag = endOffset - committedOffset`. End 120 và commit 110 nghĩa là cách 10 vị trí. Trên log compact hoặc transactional có control marker và record không hiển thị nên con số này không luôn bằng số công việc. Offset thiếu thường được CLI biểu diễn bằng dấu gạch ngang.
 
-Trong lần scale, ba partition có cặp committed/end là 99/99, 93/93 và 117/117. Cả ba lag 0. Tuy vậy một huy hiệu vẫn có thể đang ở retry topic hoặc DLT. Cần kiểm tra thêm lag của group retry, `outbox.pending`, `outbox.failed`, độ tuổi event và kết quả nghiệp vụ.
+Trong lần scale, ba partition có cặp committed/end là 99/99, 93/93 và 117/117. Cả ba lag 0. Tuy vậy một huy hiệu vẫn có thể đang ở retry topic hoặc DLT. Cần kiểm tra thêm lag của group retry, độ tuổi event và kết quả nghiệp vụ.
 
 ### 26. Event Replay · Dựng lại từ dữ liệu còn giữ
 
@@ -255,13 +268,13 @@ Xem offset theo dạng ranh giới loại trừ. Nếu phần log đã xác nh�
 
 Với RF 3, ba ISR ban đầu, acks all và min ISR 2, mất một broker vẫn còn hai bản đồng bộ, đủ để hệ thống tiếp tục trong kịch bản đã thử. Nếu trước đó một follower đã tụt lại, mất thêm một broker có thể làm ghi tạm dừng.
 
-Ứng dụng cũng cần chịu lỗi. Outbox giữ việc chưa phát trong DB, producer retry khi gặp lỗi tạm thời, inbox chặn xử lý lặp. Ba lớp này bảo vệ các thời điểm khác nhau. Mất dữ liệu PostgreSQL khi event chưa ra Kafka vẫn nằm ngoài bảo vệ của replication Kafka.
+Replication bảo vệ bản ghi đã vào Kafka. Producer retry khi gặp lỗi tạm thời, inbox bảo vệ lúc consumer nhận lại cùng event. Kafka không thể khôi phục một event chưa được ứng dụng gửi.
 
 ### 37. High Availability · Khả năng tiếp tục phục vụ
 
-Cần đo từ góc nhìn từng chức năng. Khi Kafka dừng, PUT có thể vẫn ghi DB và outbox, nhưng GET progress tạm thời trả dữ liệu cũ. Khi badge dừng, router vẫn phát event và group badge bắt kịp nếu quay lại trong retention. Khi ISR thấp hơn ngưỡng, từ chối ghi là hành vi bảo vệ dữ liệu.
+Khi Kafka dừng, PUT mới không lấy được ACK nên trả `503`. PUT lặp của bài đã commit vẫn trả `200` từ DB. Khi badge dừng, router vẫn phát event và group badge có thể bắt kịp nếu quay lại trong retention.
 
-Cụm HA của bài lab chỉ thêm dự phòng cho Kafka. PostgreSQL một instance, Registry một instance, relay đơn và một máy host vẫn là các điểm có thể gây gián đoạn. Không suy ra cam kết uptime từ số lượng broker.
+Cụm HA của bài lab chỉ thêm dự phòng cho Kafka. PostgreSQL một instance, Registry một instance và một máy host vẫn là các điểm có thể gây gián đoạn. Không suy ra cam kết uptime từ số lượng broker.
 
 ## IV. Reliability
 
@@ -269,13 +282,15 @@ Cụm HA của bài lab chỉ thêm dự phòng cho Kafka. PostgreSQL một inst
 
 Producer có thể chọn `acks=0` để không chờ phản hồi, `1` để đợi leader ghi cục bộ hoặc `all` để chờ xác nhận theo ISR. LearnTrack chọn all. Với local RF 1, all chỉ tương ứng bản sao duy nhất. Cấu hình này không tự thêm bản sao.
 
-`OutboxRelay` chỉ chuyển trạng thái thành PUBLISHED sau khi future thành công. Nếu gặp timeout, trạng thái thực tế có thể chưa rõ. `ack.acknowledge()` ở progress lại xác nhận tiến độ đọc. Broker ACK upstream không chứng minh consumer đã chạy.
+Với [min.insync.replicas](https://kafka.apache.org/44/configuration/topic-configs/) bằng 2 và RF bằng 3, nếu ISR đang có đủ 3 replica thì `acks=all` đợi cả 3. Nếu một replica rời ISR, 2 replica còn lại vẫn có thể xác nhận. Khi ISR chỉ còn 1, broker từ chối ghi. ACK của producer và `ack.acknowledge()` của consumer là hai việc độc lập.
+
+**Vì sao không thử thiếu ISR bằng cách tăng min ISR trên local?** Khi đặt `min.insync.replicas=2` trên topic có RF 1 ở Kafka 4.4.0, PUT vẫn trả `201`. Hàm [effectiveMinIsr trong mã nguồn Kafka 4.4.0](https://github.com/apache/kafka/blob/4.4.0/core/src/main/scala/kafka/cluster/Partition.scala#L221-L228) lấy giá trị nhỏ hơn giữa ngưỡng cấu hình và số replica được gán. Muốn quan sát lỗi thiếu ISR, hãy dùng RF 3 và dừng một broker khi topic yêu cầu đủ 3 ISR như [bài lab 8](LABS.md). Tăng ngưỡng trên local không tạo thêm bản sao.
 
 ### 39. Producer Retry · Thử lại thao tác gửi
 
-Kafka producer tự thử lại các lỗi được phân loại retriable, chẳng hạn khi leader vừa đổi. Các [thuộc tính producer](https://kafka.apache.org/44/configuration/producer-configs/) liên quan gồm retries, request timeout, delivery timeout và retry backoff. Dự án giữ mặc định retries dương của client, bật idempotence và đặt delivery timeout 120 giây.
+Kafka producer tự thử lại các lỗi được phân loại retriable, chẳng hạn khi leader vừa đổi. Các [thuộc tính producer](https://kafka.apache.org/44/configuration/producer-configs/) liên quan gồm retries, request timeout, delivery timeout và retry backoff. Dự án giữ mặc định retries dương của client, bật idempotence và giới hạn `delivery.timeout.ms` của enrollment ở 15 giây. Các producer còn lại giữ 120 giây.
 
-Nếu lệnh send cuối cùng vẫn lỗi, relay tăng `attempts` trong PostgreSQL và đặt `next_attempt_at`. Đây là một lần gửi mới ở tầng ứng dụng. Sau 10 lần thất bại, dòng chuyển FAILED và chặn các version sau của đúng enrollment đó. Đọc `last_error` trước khi mở khóa. Timeout không đồng nghĩa broker chắc chắn chưa lưu bản ghi.
+`max.block.ms=5000` giới hạn thời gian chờ metadata hoặc buffer khi gửi. `request.timeout.ms=5000` giới hạn chờ một phản hồi. `delivery.timeout.ms=15000` giới hạn thời gian giao record, gồm retry. Mốc đợi future 20 giây bắt đầu sau khi `send` trả về. Nó không bao gồm thời gian chờ khóa, truy vấn Registry hay chờ metadata. Khi gửi lỗi, client nhận `503` và `X-Trace-Id` để tra log. Không có hàng đợi gửi bù trong DB.
 
 ### 40. Consumer Retry · Thử lại nghiệp vụ
 
@@ -317,13 +332,13 @@ Phân biệt khoảng chờ giữa hai lần thử với thời gian xử lý m�
 
 Với lần thử lại thứ k tính từ 1, công thức là `min(cap, initial × multiplier^(k-1))`. Initial 1 giây và multiplier 2 cho 1, 2, 4 giây. `attempts=4` tính cả lần đầu. Trong blocking retry, `setMaxAttempts(3)` của đối tượng backoff là ba khoảng chờ sau lần đầu.
 
-`OutboxRepository.markFailure` dùng SQL `least(60,power(2,attempts))` với attempts trước cập nhật. Lần đầu từ 0 thành 1 nên đợi ít nhất 1 giây. Scheduler polling nên thời gian thực tế có thể lâu hơn. Với nhiều instance cùng gặp sự cố, thường cần thêm jitter để tránh cùng thức dậy. Bản học tập dùng delay cố định theo từng bước để dễ đo.
+Đối chiếu các topic `-retry-1000`, `-retry-2000`, `-retry-4000` của badge với giờ ghi log thực tế. Thời gian chờ có thể dài hơn do lịch poll. Đây là retry của consumer, tách biệt với cơ chế retry nội bộ của producer.
 
 ### 47. Producer Idempotency · Chống trùng do giao thức gửi lại
 
 Giả sử broker đã ghi batch nhưng phản hồi về producer bị mất. Client gửi lại batch cùng danh tính producer và sequence theo partition. Broker có thể nhận biết bản retry. Bật `enable.idempotence=true`, `acks=all`, retries dương và số request đang bay tối đa 5 mỗi kết nối.
 
-Nếu process khởi động lại rồi gọi một lệnh send mới cho dòng outbox chưa đánh dấu, hai lần gửi là hai thao tác hợp lệ. Kafka không đọc payload để so sánh event ID cho ứng dụng. Vì vậy producer idempotency không thay thế consumer inbox.
+Một lời gọi `send` mới từ ứng dụng là một thao tác mới, kể cả khi payload giống hệt. Idempotence của producer giới hạn bản ghi trùng do chính Kafka client retry. Consumer vẫn cần inbox.
 
 ### 48. Consumer Idempotency · Kết quả không đổi khi nhận lặp
 
@@ -339,7 +354,7 @@ Kiểu này có thể phù hợp với dữ liệu lấy mẫu không thiết y�
 
 ### 50. At-least-once · Chấp nhận có thể lặp
 
-Progress ưu tiên hoàn tất DB rồi mới commit offset. Mất tiến trình giữa hai bước khiến Kafka có thể giao lại event. Inbox biến lần tiếp theo thành no-op hợp lệ, rồi listener ack. Outbox cũng có cửa sổ tương tự giữa broker ACK và UPDATE PUBLISHED.
+Progress ưu tiên hoàn tất DB rồi mới commit offset. Mất tiến trình giữa hai bước khiến Kafka có thể giao lại event. Inbox biến lần tiếp theo thành no-op hợp lệ, rồi listener ack.
 
 Đảm bảo này cần giả định dữ liệu còn trong retention và có khả năng phục hồi. Một event nằm ở DLT chưa hoàn tất nghiệp vụ. Nếu để nó hết hạn mà không điều tra thì không thể khẳng định nghiệp vụ luôn thành công. Cần theo dõi và quy trình redrive.
 
@@ -347,7 +362,7 @@ Progress ưu tiên hoàn tất DB rồi mới commit offset. Mất tiến trình
 
 Router thực hiện read → process → write trong cùng Kafka cluster. Với một offset đầu vào, output đã commit và việc tiến offset của group phải nhất quán. Hàm mapper vẫn có thể chạy hai lần sau rollback. Điều quan trọng là consumer read_committed chỉ thấy lần có hiệu lực.
 
-Trong thí nghiệm, lần một đã ghi output offset 0 rồi abort, lần hai ghi offset 2 rồi commit. Đọc uncommitted thấy hai record, đọc committed thấy một. Nếu relay phát cùng event ở hai offset nguồn độc lập thì router vẫn có thể tạo hai output đã commit. Đó là lý do dùng event ID xác định và badge unique. Xem [phạm vi EOS của Spring Kafka](https://docs.spring.io/spring-kafka/reference/kafka/exactly-once.html).
+Trong thí nghiệm, lần một đã ghi output offset 0 rồi abort, lần hai ghi offset 2 rồi commit. Đọc uncommitted thấy hai record, đọc committed thấy một. Nếu ứng dụng phát cùng event ở hai offset nguồn độc lập thì router vẫn có thể tạo hai output đã commit. Đó là lý do dùng event ID xác định và badge unique. Xem [phạm vi EOS của Spring Kafka](https://docs.spring.io/spring-kafka/reference/kafka/exactly-once.html).
 
 ### 52. Kafka Transaction · Cách thực hiện trên router
 
@@ -361,7 +376,7 @@ Không ghép `@RetryableTopic` vào container transaction này. Badge chạy pro
 
 ### 53. Serialization · Biến dữ liệu thành bytes
 
-`CompletionService` tạo Java object từ [LessonCompleted.avsc](../contracts/src/main/avro/LessonCompleted.avsc). `OutboxWriter` lưu JSONB, không gọi mạng khi đang giữ transaction. Relay đọc lại JSON với Avro decoder và `SpecificDatumReader`, rồi gọi `EventCodec.encode`. Confluent serializer tra schema để tạo wire payload có thông tin schema ID.
+`CompletionService` tạo Java object từ [LessonCompleted.avsc](../contracts/src/main/avro/LessonCompleted.avsc). `EventCodec.encode` gọi Confluent serializer để tra schema và tạo wire payload có schema ID.
 
 Tầng Kafka dùng `ByteArraySerializer` vì codec đã tạo bytes. Nếu đem mảng đó qua serializer Avro lần nữa, consumer sẽ nhận định dạng khác mong đợi. Key dùng StringSerializer riêng. Khi đo dung lượng mạng, phải tính cả framing, key và headers.
 
@@ -375,13 +390,13 @@ Giải mã thành công chỉ có nghĩa cấu trúc đọc được. Validate t
 
 Subject là tên chuỗi phiên bản hợp đồng. `TopicNameStrategy` tạo `learning.progress.v1-value` và `learning.completed.v1-value`. Schema ID trong wire payload cho phép tra schema đã đăng ký. Version trong subject là thứ tự thay đổi của subject đó. Hai subject có thể dùng cùng một schema ID. Không lấy schema ID làm số lần cập nhật tiến độ.
 
-`Lab.bootstrap` dùng codec bật đăng ký, đặt chính sách trước, serialize và deserialize mẫu thật để kiểm tra. Codec runtime tắt tự đăng ký. Nếu deploy producer mới trước khi đăng ký schema, send có thể lỗi và outbox bị kẹt. Kiểm tra `GET http://localhost:18081/subjects`, `/subjects/learning.progress.v1-value/versions/latest` và `/config/learning.progress.v1-value`.
+`Lab.bootstrap` dùng codec bật đăng ký, đặt chính sách trước, serialize và deserialize mẫu thật để kiểm tra. Codec runtime tắt tự đăng ký. Nếu deploy producer mới trước khi đăng ký schema, serializer có thể lỗi trước `send` và PUT sẽ rollback. Kiểm tra `GET http://localhost:18081/subjects`, `/subjects/learning.progress.v1-value/versions/latest` và `/config/learning.progress.v1-value`.
 
 ### 56. Schema Evolution · Tiến hóa hợp đồng
 
 Phân biệt ba con số. `version=3` trong event là lần cập nhật thứ ba của E1. Schema V2 mô tả cấu trúc dữ liệu mới. Hậu tố `.v1` của topic là thế hệ hợp đồng do ứng dụng quy ước. Thêm field tương thích có thể tăng schema version mà vẫn giữ topic cũ.
 
-Quy trình an toàn gồm kiểm tra compatibility, chạy fixture cũ và mới qua reader thực tế, đăng ký schema rồi triển khai theo thứ tự thích hợp. Để ý cả dữ liệu cũ còn trong outbox, retry topic và DLT. Bản hiện tại chỉ phát V1. Khi có writer V2 thật cần giữ writer V1 cho các dòng JSONB đang chờ hoặc chuyển đổi chúng có kiểm thử. Registry không tự chuyển đổi JSONB trong PostgreSQL.
+Quy trình an toàn gồm kiểm tra compatibility, chạy fixture cũ và mới qua reader thực tế, đăng ký schema rồi triển khai theo thứ tự thích hợp. Khi đổi schema, nhớ kiểm thử record cũ còn trong topic chính, retry topic và DLT.
 
 ### 57. Backward Compatibility · Reader mới đọc dữ liệu cũ
 
@@ -433,13 +448,13 @@ Bài thử đặt `segment.bytes=1048576` và `segment.ms=30000`. `Records.logs`
 
 ### 65. Message Ordering · Từ request đến kết quả cuối
 
-Thứ tự offset chỉ được đảm bảo trong cùng một partition. Để biến nó thành thứ tự nghiệp vụ, cần bảo vệ trước và sau Kafka. Trước Kafka, khóa ghi `PESSIMISTIC_WRITE` tuần tự hóa thay đổi cùng enrollment. Relay không cho version sau vượt qua version chưa phát. Tại Kafka, key cố định đưa các event vào cùng partition nếu số partition và cách serialize key không đổi.
+Thứ tự offset chỉ được đảm bảo trong cùng một partition. Để biến nó thành thứ tự nghiệp vụ, cần bảo vệ trước và sau Kafka. Trước Kafka, khóa ghi `PESSIMISTIC_WRITE` tuần tự hóa thay đổi cùng enrollment. Hai PUT thành công cùng enrollment gửi tuần tự vì giữ khóa đến khi nhận ACK và commit DB. Tại Kafka, key cố định đưa các event vào cùng partition nếu số partition và cách serialize key không đổi.
 
 Sau Kafka, xử lý song song, retry topic và redrive có thể làm thứ tự hoàn thành khác thứ tự ban đầu. Version guard ở progress ngăn trạng thái lùi. Badge dùng khóa duy nhất vì thao tác cấp một lần không cần thực hiện theo thứ tự bài học. Hai group khác nhau có thể quan sát cùng event ở hai thời điểm khác nhau.
 
 ## Tự kiểm tra sau khi chạy
 
-- Nếu PUT trả 201 nhưng GET vẫn là 0/3, hãy kiểm tra outbox trước, rồi broker ACK, lag group progress, DLT và cuối cùng bảng progress_view.
-- Nếu cùng một event xuất hiện ở hai offset, kiểm tra event ID, số lần relay phát, transaction isolation và topic retry trước khi kết luận hệ thống cấp trùng.
+- Nếu PUT trả 201 nhưng GET vẫn là 0/3, đối chiếu trace ID với log ACK rồi xem lag của group progress, DLT và bảng `progress_view`.
+- Nếu cùng một event xuất hiện ở hai offset, kiểm tra event ID, các lần send và redrive, transaction isolation và topic retry trước khi kết luận hệ thống cấp trùng.
 - Nếu lag bằng 0 nhưng chưa có badge, xác nhận có snapshot đủ số bài, router commit transaction, group badge đã đọc, các retry topic không còn chờ và DLT không có lỗi.
 - Nếu consumer mới không đọc được dữ liệu cũ, kiểm tra group offset, retention, subject và khả năng đọc writer schema cũ. Đây là bốn nguyên nhân độc lập.
