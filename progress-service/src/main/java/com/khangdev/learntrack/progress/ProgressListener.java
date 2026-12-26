@@ -2,24 +2,20 @@ package com.khangdev.learntrack.progress;
 
 import com.khangdev.events.*;
 import io.micrometer.core.instrument.MeterRegistry;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.slf4j.*;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.stereotype.Component;
 
 @Component
+@Slf4j
+@RequiredArgsConstructor
 class ProgressListener {
-  private static final Logger log = LoggerFactory.getLogger(ProgressListener.class);
   private final EventCodec codec;
   private final ProgressProjector projector;
   private final MeterRegistry metrics;
-
-  ProgressListener(EventCodec codec, ProgressProjector projector, MeterRegistry metrics) {
-    this.codec = codec;
-    this.projector = projector;
-    this.metrics = metrics;
-  }
 
   @KafkaListener(topics = Topics.VIEW_RECOVERY, groupId = "progress-redrive-v1")
   @KafkaListener(topics = Topics.PROGRESS, groupId = "progress-view-v1")

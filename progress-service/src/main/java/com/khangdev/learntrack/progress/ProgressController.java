@@ -1,16 +1,14 @@
 package com.khangdev.learntrack.progress;
 
 import java.util.UUID;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
+@RequiredArgsConstructor
 class ProgressController {
   private final ProgressProjector projector;
-
-  ProgressController(ProgressProjector projector) {
-    this.projector = projector;
-  }
 
   @GetMapping("/api/v1/enrollments/{id}/progress")
   ResponseEntity<?> get(@PathVariable UUID id) {
