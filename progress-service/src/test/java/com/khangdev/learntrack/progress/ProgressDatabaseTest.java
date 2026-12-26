@@ -38,6 +38,12 @@ class ProgressDatabaseTest {
   @Autowired ProgressProjector projector;
 
   @Test
+  void seededEnrollmentHasNotStarted() {
+    var id = UUID.fromString("e0000000-0000-0000-0000-000000000001");
+    assertThat(projector.get(id)).contains(new ProgressProjector.View(0, 3, 0, "NOT_STARTED"));
+  }
+
+  @Test
   void databaseFailureRollsBackInboxSoTheSameEventCanBeRetried(
       @Autowired ProgressController controller) throws Exception {
     var mvc = MockMvcBuilders.standaloneSetup(controller).build();
