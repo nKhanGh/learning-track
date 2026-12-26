@@ -31,6 +31,7 @@ class CompletionDatabaseTest {
 
   @Autowired CompletionService service;
   @Autowired JdbcClient db;
+  @Autowired jakarta.persistence.EntityManager entities;
   @Autowired TransactionTemplate tx;
   static final UUID LESSON = UUID.fromString("10000000-0000-0000-0000-000000000001");
 
@@ -56,11 +57,37 @@ class CompletionDatabaseTest {
   }
 
   @Test
+  void differentLessonsOnTheSameEnrollmentGetConsecutiveVersions() throws Exception {
+    var id = UUID.fromString("e0000000-0000-0000-0000-000000000003");
+    var otherLesson = UUID.fromString("10000000-0000-0000-0000-000000000002");
+    var start = new CyclicBarrier(2);
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      var results =
+          java.util.stream.Stream.of(LESSON, otherLesson)
+              .map(
+                  lesson ->
+                      pool.submit(
+                          () -> {
+                            start.await(5, TimeUnit.SECONDS);
+                            return service.complete(id, lesson, UUID.randomUUID()).value();
+                          }))
+              .toList();
+      var first = results.getFirst().get(10, TimeUnit.SECONDS);
+      var second = results.getLast().get(10, TimeUnit.SECONDS);
+      assertThat(java.util.List.of(first, second))
+          .extracting(CompletionService.Result::version, CompletionService.Result::completedCount)
+          .containsExactlyInAnyOrder(tuple(1L, 1), tuple(2L, 2));
+    }
+    assertThat(count(id, "outbox_event")).isEqualTo(2);
+  }
+
+  @Test
   void rollbackLeavesNoCompletionOrEvent() {
     var enrollment = UUID.fromString("e0000000-0000-0000-0000-000000000002");
     tx.executeWithoutResult(
         status -> {
           service.complete(enrollment, LESSON, UUID.randomUUID());
+          entities.flush();
           assertThat(count(enrollment, "outbox_event")).isEqualTo(1);
           status.setRollbackOnly();
         });
