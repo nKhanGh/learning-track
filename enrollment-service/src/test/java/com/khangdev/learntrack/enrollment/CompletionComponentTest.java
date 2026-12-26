@@ -55,6 +55,8 @@ class CompletionComponentTest {
   private static final String L2 = "10000000-0000-0000-0000-000000000002";
 
   @Autowired JdbcClient db;
+  @Autowired OutboxRepository outbox;
+  @Autowired jakarta.persistence.EntityManager entities;
   @Mock KafkaTemplate<String, byte[]> kafka;
   @Captor ArgumentCaptor<ProducerRecord<String, byte[]>> records;
   private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
@@ -66,7 +68,7 @@ class CompletionComponentTest {
   void setUp(@Autowired WebApplicationContext context) {
     mvc = MockMvcBuilders.webAppContextSetup(context).build();
     codec = new EventCodec("mock://outbox", true);
-    relay = new OutboxRelay(db, codec, kafka, metrics);
+    relay = new OutboxRelay(outbox, codec, kafka, metrics);
   }
 
   @AfterEach
@@ -157,6 +159,7 @@ class CompletionComponentTest {
   void lastAttemptBlocksOnlyTheFailedKey() throws Exception {
     mvc.perform(put(ENDPOINT, E1, L1)).andExpect(status().isCreated());
     mvc.perform(put(ENDPOINT, E1, L2)).andExpect(status().isCreated());
+    entities.flush();
     db.sql("UPDATE outbox_event SET attempts=9 WHERE version=1").update();
     mvc.perform(put(ENDPOINT, E2, L1)).andExpect(status().isCreated());
     when(kafka.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))

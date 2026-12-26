@@ -1,32 +1,21 @@
 package com.khangdev.learntrack.enrollment;
 
 import com.khangdev.events.LessonCompleted;
+import jakarta.persistence.EntityManager;
 import java.util.UUID;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.*;
 
 @Component
 class OutboxWriter {
-  private final JdbcClient db;
+  private final EntityManager entities;
 
-  OutboxWriter(JdbcClient db) {
-    this.db = db;
+  OutboxWriter(EntityManager entities) {
+    this.entities = entities;
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
   public void record(LessonCompleted event, UUID trace) {
-    db.sql(
-            """
-     INSERT INTO outbox_event(event_id,enrollment_id,version,payload,trace_id)
-     VALUES (?::uuid,?::uuid,?,?::jsonb,?)
-     """)
-        .params(
-            event.getEventId(),
-            event.getEnrollmentId(),
-            event.getVersion(),
-            event.toString(),
-            trace)
-        .update();
+    entities.persist(new OutboxEvent(event, trace));
   }
 }
