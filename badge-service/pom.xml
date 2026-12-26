@@ -8,6 +8,7 @@
   </parent>
   <artifactId>badge-service</artifactId>
   <dependencies>
+    <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><scope>provided</scope></dependency>
     <dependency><groupId>org.testcontainers</groupId><artifactId>testcontainers-postgresql</artifactId><scope>test</scope></dependency>
     <dependency><groupId>org.testcontainers</groupId><artifactId>testcontainers-junit-jupiter</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.khangdev</groupId><artifactId>contracts</artifactId><version>${project.version}</version></dependency>
