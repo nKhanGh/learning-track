@@ -65,6 +65,7 @@ class BadgeDatabaseTest {
     mvc.perform(get(path, id))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].issuedAt").isNotEmpty())
         .andExpect(jsonPath("$[0].eventId").value(event.getEventId()))
         .andExpect(jsonPath("$[0].badgeType").value("COURSE_FINISHER"));
     mvc.perform(get(path, UUID.randomUUID()))
@@ -84,6 +85,12 @@ class BadgeDatabaseTest {
     assertThat(issuer.issue(first)).isEqualTo("duplicate");
     assertThat(issuer.issue(first.toBuilder().setEventId(UUID.randomUUID().toString()).build()))
         .isEqualTo("already-earned");
-    assertThat(issuer.find(id)).hasSize(1);
+    assertThat(issuer.find(id))
+        .singleElement()
+        .satisfies(
+            badge -> {
+              assertThat(badge.eventId().toString()).isEqualTo(first.getEventId());
+              assertThat(badge.issuedAt()).isNotNull();
+            });
   }
 }
