@@ -1,6 +1,7 @@
 package com.khangdev.learntrack.enrollment;
 
 import java.util.UUID;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -8,12 +9,9 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/v1/enrollments")
+@RequiredArgsConstructor
 class CompletionController {
   private final CompletionService service;
-
-  CompletionController(CompletionService service) {
-    this.service = service;
-  }
 
   @PutMapping("/{id}/lessons/{lessonId}/completion")
   ResponseEntity<CompletionService.Result> complete(

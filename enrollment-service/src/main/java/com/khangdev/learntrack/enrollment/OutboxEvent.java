@@ -3,24 +3,27 @@ package com.khangdev.learntrack.enrollment;
 import com.khangdev.events.LessonCompleted;
 import jakarta.persistence.*;
 import java.util.UUID;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 @Entity
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
 class OutboxEvent {
-  @Id UUID eventId;
-  UUID enrollmentId;
-  long version;
+  @Id private UUID eventId;
+  private UUID enrollmentId;
+  private long version;
 
   @JdbcTypeCode(SqlTypes.JSON)
-  String payload;
+  private String payload;
 
-  UUID traceId;
+  private UUID traceId;
 
   @Column(insertable = false, updatable = false)
-  String status;
-
-  protected OutboxEvent() {}
+  private String status;
 
   OutboxEvent(LessonCompleted event, UUID trace) {
     eventId = UUID.fromString(event.getEventId());

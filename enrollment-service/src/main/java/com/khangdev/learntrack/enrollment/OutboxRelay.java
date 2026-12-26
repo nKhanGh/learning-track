@@ -3,9 +3,9 @@ package com.khangdev.learntrack.enrollment;
 import com.khangdev.events.*;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.concurrent.TimeUnit;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.avro.io.DecoderFactory;
 import org.apache.avro.specific.SpecificDatumReader;
-import org.slf4j.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -13,9 +13,8 @@ import org.springframework.stereotype.Component;
 
 @Component
 @ConditionalOnProperty(name = "app.outbox.enabled", havingValue = "true", matchIfMissing = true)
+@Slf4j
 class OutboxRelay {
-  private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
-
   private final OutboxRepository outbox;
   private final EventCodec codec;
   private final KafkaTemplate<String, byte[]> kafka;
@@ -44,22 +43,22 @@ class OutboxRelay {
     for (var pending : outbox.findReady()) {
       try {
         send(pending);
-        outbox.markPublished(pending.eventId);
+        outbox.markPublished(pending.getEventId());
         metrics.counter("outbox.published").increment();
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return;
       } catch (Exception failure) {
-        outbox.markFailure(pending.eventId, failure.toString());
+        outbox.markFailure(pending.getEventId(), failure.toString());
         metrics.counter("outbox.errors").increment();
-        log.warn("Publish failed eventId={}", pending.eventId, failure);
+        log.warn("Publish failed eventId={}", pending.getEventId(), failure);
       }
     }
   }
 
   private void send(OutboxEvent pending) throws Exception {
     var decoder =
-        DecoderFactory.get().jsonDecoder(LessonCompleted.getClassSchema(), pending.payload);
+        DecoderFactory.get().jsonDecoder(LessonCompleted.getClassSchema(), pending.getPayload());
     var event = new SpecificDatumReader<>(LessonCompleted.class).read(null, decoder);
     var record =
         EventCodec.record(
@@ -67,13 +66,13 @@ class OutboxRelay {
             event.getEnrollmentId(),
             codec.encode(event),
             event.getEventType(),
-            pending.traceId.toString(),
+            pending.getTraceId().toString(),
             event.getEventId());
     var metadata = kafka.send(record).get(190, TimeUnit.SECONDS).getRecordMetadata();
     log.info(
         "ACK traceId={} eventId={} key={} topic={} partition={} offset={}",
-        pending.traceId,
-        pending.eventId,
+        pending.getTraceId(),
+        pending.getEventId(),
         record.key(),
         metadata.topic(),
         metadata.partition(),

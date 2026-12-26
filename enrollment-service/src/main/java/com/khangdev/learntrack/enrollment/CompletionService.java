@@ -4,12 +4,14 @@ import com.khangdev.events.LessonCompleted;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.util.UUID;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
+@RequiredArgsConstructor
 class CompletionService {
   record Result(UUID eventId, long version, int completedCount, int totalLessons) {}
 
@@ -19,14 +21,6 @@ class CompletionService {
   private final EntityManager entities;
   private final OutboxWriter outbox;
   private final Clock clock;
-
-  CompletionService(
-      EnrollmentRepository enrollments, EntityManager entities, OutboxWriter outbox, Clock clock) {
-    this.enrollments = enrollments;
-    this.entities = entities;
-    this.outbox = outbox;
-    this.clock = clock;
-  }
 
   @Transactional
   public Change complete(UUID id, UUID lesson, UUID trace) {
@@ -47,7 +41,7 @@ class CompletionService {
             "LessonCompleted",
             clock.instant().toString(),
             id.toString(),
-            current.courseId.toString(),
+            current.getCourseId().toString(),
             lesson.toString(),
             result.version(),
             result.completedCount(),
