@@ -2,8 +2,13 @@ package com.khangdev.learntrack.enrollment;
 
 import jakarta.persistence.*;
 import java.util.UUID;
+import lombok.AccessLevel;
+import lombok.AllArgsConstructor;
+import lombok.NoArgsConstructor;
 
 @Entity
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+@AllArgsConstructor(access = AccessLevel.PACKAGE)
 class LessonCompletion {
   @Embeddable
   record Id(UUID enrollmentId, UUID lessonId) {}
@@ -13,16 +18,6 @@ class LessonCompletion {
   private long version;
   private int completedCount;
   private int totalLessons;
-
-  protected LessonCompletion() {}
-
-  LessonCompletion(Id id, UUID eventId, long version, int completedCount, int totalLessons) {
-    this.id = id;
-    this.eventId = eventId;
-    this.version = version;
-    this.completedCount = completedCount;
-    this.totalLessons = totalLessons;
-  }
 
   CompletionService.Result snapshot() {
     return new CompletionService.Result(eventId, version, completedCount, totalLessons);
