@@ -7,9 +7,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.khangdev.events.EventCodec;
 import com.khangdev.events.Topics;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.*;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
@@ -24,19 +23,21 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.convention.TestBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @Tag("component")
-@SpringBootTest(properties = "app.outbox.enabled=false")
+@SpringBootTest(
+    properties =
+        "spring.autoconfigure.exclude=org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration")
 @ExtendWith(MockitoExtension.class)
 @Testcontainers
-@Transactional
 class CompletionComponentTest {
   @Container
   static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17-alpine");
@@ -55,30 +56,28 @@ class CompletionComponentTest {
   private static final String L2 = "10000000-0000-0000-0000-000000000002";
 
   @Autowired JdbcClient db;
-  @Autowired OutboxRepository outbox;
-  @Autowired jakarta.persistence.EntityManager entities;
-  @Mock KafkaTemplate<String, byte[]> kafka;
+  @Autowired CompletionService service;
+
+  @MockitoBean KafkaTemplate<String, byte[]> kafka;
+
+  @TestBean(methodName = "testCodec")
+  EventCodec eventCodec;
+
   @Captor ArgumentCaptor<ProducerRecord<String, byte[]>> records;
-  private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
   private MockMvc mvc;
-  private EventCodec codec;
-  private OutboxRelay relay;
+
+  static EventCodec testCodec() {
+    return new EventCodec("mock://direct-publish", true);
+  }
 
   @BeforeEach
   void setUp(@Autowired WebApplicationContext context) {
     mvc = MockMvcBuilders.webAppContextSetup(context).build();
-    codec = new EventCodec("mock://outbox", true);
-    relay = new OutboxRelay(outbox, codec, kafka, metrics);
-  }
-
-  @AfterEach
-  void tearDown() {
-    codec.close();
-    metrics.close();
   }
 
   @Test
   void duplicatePutReturnsTheOriginalSnapshotEvenWhenTheStudentHasMovedOn() throws Exception {
+    acknowledgeSends();
     var first =
         mvc.perform(put(ENDPOINT, E1, L1))
             .andExpect(status().isCreated())
@@ -92,31 +91,23 @@ class CompletionComponentTest {
     mvc.perform(put(ENDPOINT, E1, L1))
         .andExpect(status().isOk())
         .andExpect(content().json(first.getContentAsString()));
-    assertThat(metrics.get("outbox.pending").gauge().value()).isEqualTo(2);
-    verifyNoInteractions(kafka);
-
-    acknowledgeSends();
-    relay.publish();
-    assertThat(states(E1)).containsExactly("PUBLISHED", "PENDING");
-    relay.publish();
-    assertThat(states(E1)).containsExactly("PUBLISHED", "PUBLISHED");
     verify(kafka, times(2)).send(records.capture());
     var out = records.getAllValues().getFirst();
     assertThat(out.topic()).isEqualTo(Topics.PROGRESS);
     assertThat(out.key()).isEqualTo(E1);
     assertThat(EventCodec.header(out.headers(), "traceId", ""))
         .isEqualTo(first.getHeader("X-Trace-Id"));
-    var snapshot = codec.lesson(E1, out.value());
+    var snapshot = eventCodec.lesson(E1, out.value());
     assertThat(snapshot.getLessonId()).isEqualTo(L1);
     assertThat(snapshot.getEventId())
         .isEqualTo(EventCodec.header(out.headers(), "correlationId", ""));
     assertThat(snapshot.getVersion()).isEqualTo(1);
-    assertThat(codec.lesson(E1, records.getAllValues().getLast().value()).getVersion())
+    assertThat(eventCodec.lesson(E1, records.getAllValues().getLast().value()).getVersion())
         .isEqualTo(2);
   }
 
   @Test
-  void rejectedRequestsLeaveNoOutboxRows() throws Exception {
+  void rejectedRequestsNeverSend() throws Exception {
     mvc.perform(put(ENDPOINT, "bad-id", L1))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("INVALID_ID"))
@@ -125,64 +116,165 @@ class CompletionComponentTest {
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.code").value("NOT_FOUND"));
     mvc.perform(put(ENDPOINT, UUID.randomUUID(), L1)).andExpect(status().isNotFound());
-    assertThat(metrics.get("outbox.pending").gauge().value()).isZero();
+    verify(kafka, never()).send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any());
   }
 
   @Test
-  void failedSendReschedulesTheSameEventBeforeAllowingNewerVersions() throws Exception {
-    mvc.perform(put(ENDPOINT, E1, L1)).andExpect(status().isCreated());
-    mvc.perform(put(ENDPOINT, E1, L2)).andExpect(status().isCreated());
+  void brokerFailureRollsBackAndSamePutCanRetry() throws Exception {
     when(kafka.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
         .thenReturn(
-            CompletableFuture.failedFuture(new IllegalStateException("test broker timeout")))
-        .thenAnswer(invocation -> ack(invocation.getArgument(0)));
-    relay.publish();
+            CompletableFuture.failedFuture(
+                new org.apache.kafka.common.errors.NotEnoughReplicasException("ISR")))
+        .thenAnswer(i -> ack(i.getArgument(0)));
+    var response =
+        mvc.perform(put(ENDPOINT, E2, L1))
+            .andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.code").value("PUBLISH_UNCONFIRMED"))
+            .andReturn()
+            .getResponse();
+    assertThat(response.getHeader("X-Trace-Id")).isNotBlank();
+    assertThat(response.getContentAsString()).contains(response.getHeader("X-Trace-Id"));
+    assertUnchanged(E2);
+    mvc.perform(put(ENDPOINT, E2, L1))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.version").value(1));
+    mvc.perform(put(ENDPOINT, E2, L1)).andExpect(status().isOk());
+    verify(kafka, times(2)).send(records.capture());
+  }
+
+  @Test
+  void synchronousSendErrorAlsoRollsBack() throws Exception {
+    String id = "e0000000-0000-0000-0000-000000000005";
+    when(kafka.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
+        .thenThrow(new org.apache.kafka.common.errors.TimeoutException("metadata unavailable"));
+    mvc.perform(put(ENDPOINT, id, L1)).andExpect(status().isServiceUnavailable());
+    assertUnchanged(id);
+  }
+
+  @Test
+  void noCommitOrResponseUntilBrokerConfirms() throws Exception {
+    String id = "e0000000-0000-0000-0000-000000000006";
+    var sent = new CompletableFuture<ProducerRecord<String, byte[]>>();
+    var pending = new CompletableFuture<SendResult<String, byte[]>>();
+    when(kafka.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
+        .thenAnswer(
+            i -> {
+              sent.complete(i.getArgument(0));
+              return pending;
+            });
+    try (var pool = Executors.newSingleThreadExecutor()) {
+      var request = pool.submit(() -> mvc.perform(put(ENDPOINT, id, L1)));
+      var record = sent.get(5, TimeUnit.SECONDS);
+      try {
+        assertThat(request.isDone()).isFalse();
+        assertUnchanged(id);
+      } finally {
+        pending.complete(ack(record).join());
+      }
+      request.get(5, TimeUnit.SECONDS).andExpect(status().isCreated());
+    }
+  }
+
+  @Test
+  void databaseRollbackAfterAckCannotUndoTheSend(
+      @Autowired org.springframework.transaction.support.TransactionTemplate tx) {
+    var id = "e0000000-0000-0000-0000-000000000007";
+    acknowledgeSends();
+    tx.executeWithoutResult(
+        status -> {
+          service.complete(UUID.fromString(id), LESSON, UUID.randomUUID());
+          status.setRollbackOnly();
+        });
+    assertUnchanged(id);
+    verify(kafka).send(records.capture());
+    assertThat(records.getValue().key()).isEqualTo(id);
+  }
+
+  @Test
+  void interruptedWaitRestoresInterruptAndRollsBack() {
+    String id = "e0000000-0000-0000-0000-000000000008";
+    when(kafka.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
+        .thenAnswer(
+            i -> {
+              Thread.currentThread().interrupt();
+              return new CompletableFuture<>();
+            });
+    try {
+      assertThatThrownBy(() -> service.complete(UUID.fromString(id), LESSON, UUID.randomUUID()))
+          .isInstanceOf(CompletionService.PublishFailure.class)
+          .hasCauseInstanceOf(InterruptedException.class);
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+    } finally {
+      Thread.interrupted();
+    }
+    assertUnchanged(id);
+  }
+
+  private void assertUnchanged(String id) {
     assertThat(
             db.sql(
-                    "SELECT attempts=1 AND next_attempt_at>now() AND last_error LIKE '%test broker timeout%' FROM outbox_event WHERE version=1")
+                    """
+        SELECT version=0 AND completed_count=0 AND NOT EXISTS (
+          SELECT 1 FROM lesson_completion WHERE enrollment_id=e.id)
+        FROM enrollment e WHERE id=?
+        """)
+                .param(UUID.fromString(id))
                 .query(Boolean.class)
                 .single())
         .isTrue();
-    relay.publish();
+  }
+
+  static final UUID LESSON = UUID.fromString("10000000-0000-0000-0000-000000000001");
+
+  @Test
+  void duplicateRequestsRaceForTheSameRow() throws Exception {
+    var enrollment = UUID.fromString("e0000000-0000-0000-0000-000000000004");
+    acknowledgeSends();
+    var barrier = new CyclicBarrier(2);
+    Callable<CompletionService.Change> request =
+        () -> {
+          barrier.await(5, TimeUnit.SECONDS);
+          return service.complete(enrollment, LESSON, UUID.randomUUID());
+        };
+    try (var threads = Executors.newFixedThreadPool(2)) {
+      var a = threads.submit(request);
+      var b = threads.submit(request);
+      var first = a.get(10, TimeUnit.SECONDS);
+      var second = b.get(10, TimeUnit.SECONDS);
+      assertThat(first.created()).isNotEqualTo(second.created());
+      assertThat(first.value()).isEqualTo(second.value());
+    }
     verify(kafka).send(records.capture());
-    assertThat(states(E1)).containsExactly("PENDING", "PENDING");
-    var initial = records.getValue();
-    db.sql("UPDATE outbox_event SET next_attempt_at=now() WHERE version=1").update();
-    relay.publish();
-    assertThat(states(E1)).containsExactly("PUBLISHED", "PENDING");
-    verify(kafka, times(2)).send(records.capture());
-    assertThat(records.getValue().value()).isEqualTo(initial.value());
-    assertThat(metrics.get("outbox.errors").counter().count()).isEqualTo(1);
+    assertThat(records.getValue().key()).isEqualTo(enrollment.toString());
   }
 
   @Test
-  void lastAttemptBlocksOnlyTheFailedKey() throws Exception {
-    mvc.perform(put(ENDPOINT, E1, L1)).andExpect(status().isCreated());
-    mvc.perform(put(ENDPOINT, E1, L2)).andExpect(status().isCreated());
-    entities.flush();
-    db.sql("UPDATE outbox_event SET attempts=9 WHERE version=1").update();
-    mvc.perform(put(ENDPOINT, E2, L1)).andExpect(status().isCreated());
-    when(kafka.send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any()))
-        .thenAnswer(
-            invocation -> {
-              ProducerRecord<String, byte[]> record = invocation.getArgument(0);
-              return E1.equals(record.key())
-                  ? CompletableFuture.failedFuture(new IllegalStateException("unavailable"))
-                  : ack(record);
-            });
-    relay.publish();
-    relay.publish();
-    assertThat(states(E1)).containsExactly("FAILED", "PENDING");
-    assertThat(states(E2)).containsExactly("PUBLISHED");
-    assertThat(metrics.get("outbox.failed").gauge().value()).isEqualTo(1);
+  void differentLessonsOnTheSameEnrollmentGetConsecutiveVersions() throws Exception {
+    var id = UUID.fromString("e0000000-0000-0000-0000-000000000003");
+    acknowledgeSends();
+    var otherLesson = UUID.fromString("10000000-0000-0000-0000-000000000002");
+    var start = new CyclicBarrier(2);
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      var results =
+          java.util.stream.Stream.of(LESSON, otherLesson)
+              .map(
+                  lesson ->
+                      pool.submit(
+                          () -> {
+                            start.await(5, TimeUnit.SECONDS);
+                            return service.complete(id, lesson, UUID.randomUUID()).value();
+                          }))
+              .toList();
+      var first = results.getFirst().get(10, TimeUnit.SECONDS);
+      var second = results.getLast().get(10, TimeUnit.SECONDS);
+      assertThat(java.util.List.of(first, second))
+          .extracting(CompletionService.Result::version, CompletionService.Result::completedCount)
+          .containsExactlyInAnyOrder(tuple(1L, 1), tuple(2L, 2));
+    }
     verify(kafka, times(2)).send(records.capture());
-  }
-
-  private java.util.List<String> states(String id) {
-    return db.sql("SELECT status FROM outbox_event WHERE enrollment_id=? ORDER BY version")
-        .param(UUID.fromString(id))
-        .query(String.class)
-        .list();
+    assertThat(records.getAllValues())
+        .extracting(r -> eventCodec.lesson(r.key(), r.value()).getVersion())
+        .containsExactly(1L, 2L);
   }
 
   private void acknowledgeSends() {

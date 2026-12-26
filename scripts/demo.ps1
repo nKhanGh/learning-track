@@ -32,4 +32,4 @@ do {
     }
     Start-Sleep -Milliseconds 400
 } while ([datetime]::UtcNow -lt $deadline)
-throw "Projection timeout. Check outbox, consumer lag, retry topics and DLT."
+throw "Projection timeout. Check producer ACK, consumer lag, retry topics and DLT."

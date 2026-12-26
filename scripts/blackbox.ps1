@@ -39,6 +39,27 @@ try {
         & $wrapper -B -ntp -f blackbox-tests/pom.xml clean verify @urls
         if ($LASTEXITCODE) { throw 'Black-box verification failed' }
 
+        # A lesson's Avro payload alone exceeds 128 bytes. Only change the isolated test topic.
+        $topicConfig = @('exec','-T','kafka1','/opt/kafka/bin/kafka-configs.sh',
+            '--bootstrap-server','localhost:29092','--entity-type','topics',
+            '--entity-name','learning.progress.v1','--alter')
+        $endpoint = Get-TestEndpoint enrollment-service 8081
+        $put = "$endpoint/api/v1/enrollments/e0000000-0000-0000-0000-000000000004/lessons/10000000-0000-0000-0000-000000000001/completion"
+        try {
+            Invoke-TestCompose @topicConfig '--add-config' 'max.message.bytes=128'
+            $failed = Invoke-RestMethod -Method Put -Uri $put -SkipHttpErrorCheck -StatusCodeVariable failureStatus -TimeoutSec 45
+            if ($failureStatus -ne 503 -or $failed.code -ne 'PUBLISH_UNCONFIRMED') {
+                throw "Expected 503 when broker rejects an oversized record. Received $failureStatus $($failed | ConvertTo-Json -Compress)"
+            }
+        } finally {
+            Invoke-TestCompose @topicConfig '--delete-config' 'max.message.bytes'
+        }
+        $success = Invoke-RestMethod -Method Put -Uri $put -StatusCodeVariable successStatus -TimeoutSec 45
+        if ($successStatus -ne 201 -or $success.version -ne 1) {
+            throw 'Rejected write was not rolled back'
+        }
+        Write-Output 'PASS oversized record returned 503, then retry created version 1'
+
         # Separately probe the two Kafka consumers with the same malformed value.
         $poison = "invalid-avro-$project"
         $poison | & docker @compose exec -T kafka1 /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:29092 --topic learning.progress.v1

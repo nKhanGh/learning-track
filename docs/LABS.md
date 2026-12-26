@@ -15,12 +15,12 @@ docker compose @dc ps
 .\scripts\demo.ps1 -Enrollment 110
 docker compose @dc logs --since 3m enrollment-service progress-service completion-router badge-service |
   Select-String 'ACK trace|Routed trace|outcome='
-docker compose @dc exec -T postgres psql -U enrollment -d enrollment_db -c "SELECT version,status,attempts,event_id,trace_id FROM outbox_event WHERE enrollment_id='e0000000-0000-0000-0000-000000000110' ORDER BY version"
+docker compose @dc exec -T postgres psql -U enrollment -d enrollment_db -c "SELECT version,lesson_id,event_id,completed_count FROM lesson_completion WHERE enrollment_id='e0000000-0000-0000-0000-000000000110' ORDER BY version"
 docker compose @dc exec -T postgres psql -U progress -d progress_db -c "SELECT * FROM progress_view WHERE enrollment_id='e0000000-0000-0000-0000-000000000110'"
 docker compose @dc exec -T postgres psql -U badge -d badge_db -c "SELECT * FROM badge WHERE enrollment_id='e0000000-0000-0000-0000-000000000110'"
 ```
 
-So sánh eventId của lần ghi cuối với sourceEventId ở router. ID mới do router sinh phải trùng event_id trong badge. Có ba dòng PUBLISHED cho bốn request. Xem thêm `http://127.0.0.1:8081/actuator/metrics/outbox.pending`, `http://127.0.0.1:8082/actuator/metrics/progress.events` và `http://127.0.0.1:8084/actuator/metrics/badge.events`. Counter thường chỉ xuất hiện sau lần xử lý đầu tiên của process.
+So sánh eventId của lần ghi cuối với sourceEventId ở router. ID mới do router sinh phải trùng event_id trong badge. Có ba dòng `lesson_completion` cho bốn request. Xem thêm `http://127.0.0.1:8082/actuator/metrics/progress.events` và `http://127.0.0.1:8084/actuator/metrics/badge.events`. Counter thường chỉ xuất hiện sau lần xử lý đầu tiên của process.
 
 ## 2. Tạo lag mà không tắt producer
 
@@ -63,7 +63,7 @@ docker stop learntrack-scale-1 learntrack-scale-2 learntrack-scale-3
 
 Đợi các app khởi động rồi gọi lại lệnh inspect nếu chưa thấy thay đổi. Để mô phỏng mất heartbeat trên một instance phụ thay vì rời group chủ động, dùng `docker pause learntrack-scale-1`, đợi hết session timeout, inspect, sau đó `docker unpause learntrack-scale-1` trước khi dừng. Kiểm tra các partition có được chuyển sang member khác.
 
-Tạo tải với `.\scripts\load.ps1` trên E3–E102. Các PUT lặp được nên chạy lại trên dataset cũ không tăng lag. Xem tổng số lần xử lý bằng SQL và đối chiếu số outbox với số snapshot. Mỗi enrollment đầy đủ có ba event và một snapshot.
+Tạo tải với `.\scripts\load.ps1` trên E3–E102. Các PUT lặp được nên chạy lại trên dataset cũ không tăng lag. Xem tổng số lần xử lý bằng SQL và đối chiếu số dòng `lesson_completion` với số snapshot. Mỗi enrollment đầy đủ có ba event và một snapshot.
 
 ## 4. Commit, replay, high watermark
 
@@ -192,20 +192,20 @@ Nếu chạy cả bốn app với hạ tầng HA, đặt `$env:INTERNAL_KAFKA_SE
 | PUT lặp E1/L1 | HTTP 201 rồi 200, cùng event ID. Progress nhận partition 2, offset 0, version 1. |
 | Giao dịch router | Lỗi sau send, rollback rồi xử lý lại. Trên completed partition 2, read_uncommitted thấy offset 0 và 2. Read_committed chỉ thấy 2. |
 | Retry E1 | Lỗi ở topic chính và retry-1000, cấp thành công tại retry-2000. |
-| 100 enrollment bổ sung | Sau E1, E2 và 100 lượt mới, DB ghi có 306 dòng PUBLISHED, DB đọc có 102 dòng v3, DB badge có 102 huy hiệu. |
+| 100 enrollment bổ sung | Sau E1, E2 và 100 lượt mới, DB ghi có 306 lượt hoàn thành, DB đọc có 102 dòng v3, DB badge có 102 huy hiệu. |
 | DLT của E103 | Lỗi bốn lần, vào DLT partition 0 offset 0. Sau redrive đến completed partition 0 offset 66, GET trả một huy hiệu. |
 | Scale sau E103 | Bốn member của progress, ba member có một partition và một member rảnh. Offset cuối lần lượt 99, 93, 117. Lag từng partition bằng 0. |
 | Watermark | Transaction mở cho HW 1 và LSO 0. Abort xong HW và LSO đều bằng 2. |
 | Retention và compaction | Retention lúc đầu 240 record, sau đó 0 với start và end cùng 80 mỗi partition. Log compact còn E1:v3 ở offset 3 và tombstone E2 ở 4 trong nhóm key ví dụ. |
 | Failover | Cụm thử nghiệm ba broker dùng cổng host riêng. Partition 0 đổi leader 3 → 1. ISR còn 1,2. Topic min ISR 2 ghi được, topic min ISR 3 timeout. Khôi phục đủ ISR và đọc lại được ba record đã ACK ở offset 0, 1, 2. |
-| Kiểm tra build | Maven Wrapper clean verify chạy 11 test, gồm codec, schema hai chiều, quy tắc kiến trúc, mapping và PostgreSQL thật bằng Testcontainers. |
+| Kiểm tra build | Xem [hướng dẫn kiểm thử](TESTING.md) và báo cáo JaCoCo cho bản hiện tại. |
 
 ## 10. Khi kết quả khác dự kiến
 
 | Hiện tượng | Kiểm tra |
 | --- | --- |
-| PUT thành công nhưng không có progress | Xem `outbox_event.status`, `attempts`, `last_error`, log ACK và group `progress-view-v1`. Kiểm tra bootstrap đã chạy và schema có mặt. |
-| Một enrollment mãi không tăng version ở consumer | Tìm version nhỏ nhất còn PENDING hoặc FAILED của chính key đó. Sau khi sửa lỗi, quản trị viên có thể đặt lại đúng dòng FAILED thành PENDING với attempts 0 và next_attempt_at bằng now(). Giữ nguyên event ID. |
+| PUT thành công nhưng không có progress | Tìm ACK theo `X-Trace-Id`, tra `event_id` trong `lesson_completion`, xem group `progress-view-v1` và topic DLT. Với PUT lặp trả `200`, xem log của lần tạo đầu tiên. |
+| PUT trả `503 PUBLISH_UNCONFIRMED` | Kiểm tra Registry, leader, ISR và log của enrollment theo trace ID. Khi đã khôi phục, thử lại cùng PUT. Nếu lỗi do timeout, đối chiếu tiến độ vì record có thể đã vào Kafka. |
 | Có progress 3/3 nhưng không có badge | Xem log router, completed ở read_committed, group `badge-v1`, retry topic và DLT. Chưa đủ 3/3 thì mapper không sinh event. |
 | Kafka reachable nhưng fetch liên tục lỗi | Kiểm tra client đang ở host hay container và địa chỉ được quảng bá qua listener. Kiểm tra trạng thái broker, Registry và topic nội bộ. |
 | Bảng có kết quả cũ ngay từ đầu | Volume giữ lịch sử, dùng seed với một số mới. Các counter của Micrometer được tính lại khi restart process. |

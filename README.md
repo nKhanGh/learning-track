@@ -17,6 +17,8 @@ Hãy gửi một bài học hai lần rồi kiểm tra vì sao tiến độ ch�
 
 ## Khởi động với PowerShell
 
+**Nếu nâng cấp từ bản cũ**, ngừng nhận PUT mới và để bản cũ gửi hết sự kiện. Kiểm tra `SELECT status, count(*) FROM outbox_event GROUP BY status` trong `enrollment_db` rồi dừng các instance enrollment cũ. Flyway V2 dừng nếu còn dòng `PENDING` hoặc `FAILED`. Hãy khắc phục lỗi gửi bằng bản cũ rồi chạy lại. Dữ liệu đã phát được giữ trong `legacy_published_events` nếu có. DB mới không có bảng chờ gửi.
+
 Cần JDK 21, PowerShell 7 và Docker Desktop chạy Linux containers. Lần đầu Maven Wrapper tải Maven 3.9.9, dependency từ Maven Central, Confluent và các image từ Docker Hub. Chạy tại thư mục chứa README. Testcontainers cần Docker ngay cả khi chỉ chạy `verify`.
 
 ```powershell
@@ -48,8 +50,7 @@ Kỳ vọng HTTP `201, 200, 201, 201` cho L1, L1, L3, L2. Lần thứ hai cùng 
 flowchart LR
   PUT --> E[enrollment-service]
   E --> DB[(enrollment_db)]
-  DB -->|polling outbox| E
-  E -->|LessonCompleted| A[learning.progress.v1]
+  E -->|KafkaTemplate.send · LessonCompleted| A[learning.progress.v1]
   A --> P[progress-service]
   P --> PG[(progress_db)]
   A --> R[completion-router]
@@ -61,9 +62,13 @@ flowchart LR
   H --> D[DLT]
 ```
 
+`CompletionService` flush thay đổi JPA, gọi `KafkaTemplate.send(record)`, đợi broker ACK rồi commit PostgreSQL. PUT mới trả `201` sau khi cả hai bước thành công. PUT lặp trả `200` với snapshot cũ. Nếu không xác nhận được việc gửi, DB rollback và API trả `503 PUBLISH_UNCONFIRMED`. Có thể thử lại cùng PUT. Không có tác vụ gửi bù.
+
+**Nếu mất ACK hoặc DB lỗi sau ACK**, Kafka vẫn có thể chứa sự kiện dù DB rollback. Xem [cấu hình và tình huống lỗi](docs/KAFKA.md#direct-send). Cụm local có một broker. [Lab HA](docs/LABS.md) dùng ba broker, ba bản sao và yêu cầu ít nhất hai replica trong ISR.
+
 | Cổng | API hoặc kết nối | Vai trò |
 | --- | --- | --- |
-| 8081 | `PUT /api/v1/enrollments/{id}/lessons/{lessonId}/completion` | Ghi DB và outbox trong một transaction, relay polling mỗi giây khi rảnh |
+| 8081 | `PUT /api/v1/enrollments/{id}/lessons/{lessonId}/completion` | Gửi trực tiếp, chờ ACK rồi commit DB |
 | 8082 | `GET /api/v1/enrollments/{id}/progress` | Bảng đọc có version, trả 404 nếu chưa có snapshot |
 | 8083 | `GET /actuator/health` | Worker Kafka → Kafka, chỉ có endpoints quản trị |
 | 8084 | `GET /api/v1/enrollments/{id}/badges` | Đọc huy hiệu, danh sách rỗng nếu chưa có |
@@ -82,10 +87,10 @@ docker compose @dc logs --tail 30 enrollment-service progress-service
 ## Phát triển và vận hành
 
 - `contracts` là thư viện Java sinh code Avro/Protobuf và chuẩn hóa wire format. `kafka-lab` là CLI chạy khi cần. Bốn service không phụ thuộc Maven lẫn nhau.
-- Dùng Spring Boot 4.2.0, Kafka 4.4.0 KRaft, Registry 8.1.1, serializer Confluent 8.4.1, Protobuf 4.34.0, PostgreSQL 17, Flyway và Spring Data JPA (Hibernate). Flyway quản lý schema, Hibernate kiểm tra mapping khi khởi động (`ddl-auto=validate`). Ba service dùng PostgreSQL đều tắt `open-in-view`. Xem [cách JPA xử lý đồng thời và ghi outbox](docs/KAFKA.md#jpa). Ba DB và quyền truy cập được tạo trong [init.sql](infra/init.sql).
+- Dùng Spring Boot 4.2.0, Kafka 4.4.0 KRaft, Registry 8.1.1, serializer Confluent 8.4.1, Protobuf 4.34.0, PostgreSQL 17, Flyway và Spring Data JPA (Hibernate). Flyway quản lý schema, Hibernate kiểm tra mapping khi khởi động (`ddl-auto=validate`). Ba service dùng PostgreSQL đều tắt `open-in-view`. Xem [cách JPA xử lý đồng thời khi gửi Kafka](docs/KAFKA.md#jpa). Ba DB và quyền truy cập được tạo trong [init.sql](infra/init.sql).
 - Maven dùng phiên bản Lombok do Spring Boot quản lý và loại thư viện này khỏi các JAR chạy service. Nếu IDE báo thiếu constructor hoặc getter, hãy đồng bộ lại Maven và kiểm tra annotation processing. Xem [quy ước dùng Lombok](PLAN.md#dùng-lombok-trong-các-service).
-- Chạy từ IDE bằng các lớp `*Application` sau khi đã chạy hạ tầng và bootstrap. Dừng container của service tương ứng để tránh trùng cổng hoặc hai relay. Tham số có thể đổi qua `KAFKA_SERVERS`, `REGISTRY_URL`, `DB_HOST`, `DB_PORT`, `SERVER_PORT`, `SPRING_DATASOURCE_PASSWORD`.
+- Chạy từ IDE bằng các lớp `*Application` sau khi đã chạy hạ tầng và bootstrap. Dừng container của service tương ứng để tránh trùng cổng. Tham số có thể đổi qua `KAFKA_SERVERS`, `REGISTRY_URL`, `DB_HOST`, `DB_PORT`, `SERVER_PORT`, `SPRING_DATASOURCE_PASSWORD`.
 - Để kiểm tra riêng một service, chạy `.\mvnw.cmd -pl progress-service -am verify` rồi `docker compose @dc up -d --build --no-deps --wait progress-service`. Nếu thay đổi contracts, build lại các module sử dụng schema.
 - Dừng và giữ dữ liệu bằng `docker compose @dc down`. Volume giữ cả dữ liệu và group offset. Thay đổi init.sql chỉ tác động khi tạo volume mới. Flyway quản lý thay đổi bảng sau đó.
-- Đây là môi trường học cục bộ, dùng mật khẩu mẫu, Kafka PLAINTEXT và API không xác thực. Chỉ mở cổng host trên loopback. Giữ đúng một instance có `APP_OUTBOX_ENABLED=true` trên toàn bộ enrollment-service. Không chạy đồng thời cấu hình local và HA trên cùng các cổng.
+- Đây là môi trường học cục bộ, dùng mật khẩu mẫu, Kafka PLAINTEXT và API không xác thực. Chỉ mở cổng host trên loopback. Không chạy đồng thời cấu hình local và HA trên cùng các cổng.
 - Nếu Maven gặp lỗi do định dạng, chạy `.\mvnw.cmd spotless:apply` rồi `.\mvnw.cmd verify`. Module kiểm thử HTTP độc lập dùng `.\mvnw.cmd -f blackbox-tests/pom.xml spotless:apply`. [CI](.github/workflows/verify.yml) kiểm tra luồng hoàn thành khi router abort một lần và badge gặp hai lỗi tạm thời.

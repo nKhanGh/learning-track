@@ -17,7 +17,10 @@ spring:
       properties:
         "[enable.idempotence]": true
         "[max.in.flight.requests.per.connection]": 5
-        "[delivery.timeout.ms]": 120000
+        # Keep producer retries bounded while the HTTP request holds the enrollment lock.
+        "[max.block.ms]": 5000
+        "[request.timeout.ms]": 5000
+        "[delivery.timeout.ms]": 15000
 app.registry: ${REGISTRY_URL:http://127.0.0.1:18081}
 management.endpoints.web.exposure.include: health,metrics
 logging.level.org.apache.kafka: WARN

@@ -23,6 +23,19 @@ class CompletionController {
         .body(change.value());
   }
 
+  @ExceptionHandler(CompletionService.PublishFailure.class)
+  ResponseEntity<ProblemDetail> publishFailed(CompletionService.PublishFailure failure) {
+    var detail =
+        ProblemDetail.forStatusAndDetail(
+            HttpStatus.SERVICE_UNAVAILABLE,
+            "Event delivery could not be confirmed. Retry the same PUT.");
+    detail.setProperty("code", "PUBLISH_UNCONFIRMED");
+    detail.setProperty("traceId", failure.trace);
+    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+        .header("X-Trace-Id", failure.trace.toString())
+        .body(detail);
+  }
+
   @ExceptionHandler({ResponseStatusException.class, MethodArgumentTypeMismatchException.class})
   ProblemDetail error(Exception failure) {
     boolean invalid = failure instanceof MethodArgumentTypeMismatchException;

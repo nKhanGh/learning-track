@@ -1,16 +1,23 @@
 package com.khangdev.learntrack.enrollment;
 
-import com.khangdev.events.LessonCompleted;
+import com.khangdev.events.*;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.common.KafkaException;
 import org.springframework.http.HttpStatus;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
+@Slf4j
 @RequiredArgsConstructor
 class CompletionService {
   record Result(UUID eventId, long version, int completedCount, int totalLessons) {}
@@ -19,7 +26,8 @@ class CompletionService {
 
   private final EnrollmentRepository enrollments;
   private final EntityManager entities;
-  private final OutboxWriter outbox;
+  private final KafkaTemplate<String, byte[]> kafkaTemplate;
+  private final EventCodec codec;
   private final Clock clock;
 
   @Transactional
@@ -34,8 +42,10 @@ class CompletionService {
 
     var completion = current.complete(key);
     entities.persist(completion);
+    // Catch DB constraint errors before sending. Flush does not commit PostgreSQL.
+    entities.flush();
     var result = completion.snapshot();
-    outbox.record(
+    var event =
         new LessonCompleted(
             result.eventId().toString(),
             "LessonCompleted",
@@ -45,8 +55,47 @@ class CompletionService {
             lesson.toString(),
             result.version(),
             result.completedCount(),
-            result.totalLessons()),
-        trace);
+            result.totalLessons());
+    send(event, trace);
     return new Change(result, true);
+  }
+
+  private void send(LessonCompleted event, UUID trace) {
+    try {
+      var record =
+          EventCodec.record(
+              Topics.PROGRESS,
+              event.getEnrollmentId(),
+              codec.encode(event),
+              event.getEventType(),
+              trace.toString(),
+              event.getEventId());
+      var ack = kafkaTemplate.send(record).get(20, TimeUnit.SECONDS).getRecordMetadata();
+      log.info(
+          "ACK traceId={} eventId={} key={} topic={} partition={} offset={}",
+          trace,
+          event.getEventId(),
+          record.key(),
+          ack.topic(),
+          ack.partition(),
+          ack.offset());
+    } catch (InterruptedException
+        | ExecutionException
+        | TimeoutException
+        | KafkaException
+        | org.springframework.kafka.KafkaException failure) {
+      if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+      log.warn("Publish unconfirmed traceId={} eventId={}", trace, event.getEventId(), failure);
+      throw new PublishFailure(trace, failure);
+    }
+  }
+
+  static class PublishFailure extends RuntimeException {
+    final UUID trace;
+
+    PublishFailure(UUID trace, Throwable cause) {
+      super(cause);
+      this.trace = trace;
+    }
   }
 }
