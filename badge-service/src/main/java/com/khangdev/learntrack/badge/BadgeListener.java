@@ -3,15 +3,15 @@ package com.khangdev.learntrack.badge;
 import com.khangdev.events.*;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.concurrent.atomic.AtomicInteger;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.slf4j.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.annotation.*;
 import org.springframework.stereotype.Component;
 
 @Component
+@Slf4j
 class BadgeListener {
-  private static final Logger log = LoggerFactory.getLogger(BadgeListener.class);
   private final EventCodec codec;
   private final BadgeIssuer issuer;
   private final MeterRegistry metrics;

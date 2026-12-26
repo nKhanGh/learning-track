@@ -4,18 +4,16 @@ import com.khangdev.events.CourseEvents.CourseCompleted;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
+@RequiredArgsConstructor
 class BadgeIssuer {
   record Badge(String badgeType, UUID eventId, OffsetDateTime issuedAt) {}
 
   private final BadgeRepository badges;
-
-  BadgeIssuer(BadgeRepository badges) {
-    this.badges = badges;
-  }
 
   @Transactional
   public String issue(CourseCompleted course) {
@@ -27,7 +25,7 @@ class BadgeIssuer {
 
   List<Badge> find(UUID id) {
     return badges.findByIdEnrollmentId(id).stream()
-        .map(row -> new Badge(row.id.badgeType(), row.eventId, row.issuedAt))
+        .map(row -> new Badge(row.getId().badgeType(), row.getEventId(), row.getIssuedAt()))
         .toList();
   }
 }
